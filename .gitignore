@@ -1,0 +1,6 @@
+.tmp/
+trials/
+__pycache__/
+*.pyc
+lt_work/
+lt_output/

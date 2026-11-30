@@ -1,0 +1,98 @@
+# 限制、依赖与维护
+
+本 Skill 能做什么、不能做什么、依赖什么，以及以后怎么改。
+
+## 依赖
+
+| 项目 | 要求 | 说明 |
+| --- | --- | --- |
+| Python | 3.8 及以上 | 只用标准库即可运行全部命令 |
+| PyMuPDF（`fitz`） | 可选，推荐 | PDF 抽取质量最好：带坐标、字号、上标 |
+| poppler（`pdftotext`） | 可选 | 没有 PyMuPDF 时的首选替代 |
+| pypdf、`mutool`、pdfplumber | 可选 | 进一步的替代 |
+| tesseract | 可选 | 扫描件 OCR；中文需要 `chi_sim` 语言包 |
+
+没有任何 PDF 工具时，PDF 无法读取，脚本如实报告；Markdown、纯文本、LaTeX、HTML、XML、DOCX、JSON
+始终可读。无需安装步骤，无需联网，脚本不向工作目录和输出目录之外写任何文件。
+
+## 适用范围
+
+- 英译中为主，支持中译英。其他语言对未做适配。
+- 学术论文与技术文档：有标题、摘要、分节正文、题注、公式、参考文献的版式。
+- 单篇文档。多篇材料需要逐篇运行并指定 `--source`。
+
+## 已知限制
+
+| 限制 | 表现 | 应对 |
+| --- | --- | --- |
+| 行间公式 | PDF 抽取丢失上下标和分式的排版，公式文字可能错位 | 公式不翻译、原样保留并注明；以原件为准 |
+| PDF 表格 | 表体成为零散文字，行列结构丢失 | 默认保留原文；需要时 `scope --add-kinds table` |
+| 图内文字 | 依靠题注附近的小字号文字判断，可能把图旁的短段落误判为图内文字 | 误判的段可用 `scope --include 段号` 纳入翻译 |
+| 版式复杂的页面 | 三栏、侧栏、图文环绕时阅读顺序可能出错 | 检查 `source.md`；用 `@@uncertain` 指出 |
+| 没有坐标的抽取方式 | 标题、题注识别变弱，页眉可能混入正文 | 安装 PyMuPDF 或 poppler |
+| 断词修复 | 行尾连字符靠文内词表判断去留，少数复合词可能被误接或误留 | 不影响数字、引用和术语核验 |
+| 候选术语 | 基于词频，没有词性分析，会混入非术语短语 | 由 Agent 取舍；不是术语的行删掉即可 |
+| 核验的边界 | 只核验可逐字比对的要素，不判断语义与文风 | 见 `verification-rules.md` 末节 |
+| 逻辑提示词 | 基于词表，可能误报或漏报 | 只列入人工确认清单，不判为错误 |
+| 作者加年份的引用 | 要求姓名保留原文拼写 | 这是有意的约定，便于回查参考文献 |
+| 长文档与预算 | 900 秒内能译的字数有限 | 先 `scope` 到任务要求的范围；超出部分如实标为未译 |
+
+## 目录结构
+
+```text
+weekly-skill/
+├── SKILL.md                     入口：流程、翻译规则、异常处理
+├── README.md                    使用与方法说明
+├── scripts/
+│   ├── lt.py                    命令行入口
+│   └── ltlib/                   各步骤的实现
+│       ├── textutil.py          文本清理、语言判断、切句、断行接续
+│       ├── extract.py           PDF、DOCX、HTML、LaTeX、Markdown、文本、JSON、OCR
+│       ├── segment.py           段落重建、分类、编号
+│       ├── invariants.py        数字、单位、引用、编号、公式等保留项
+│       ├── terms.py             候选术语、术语表解析、锁定、执行与回填
+│       ├── align.py             句级对齐
+│       ├── verify.py            核验与指标
+│       ├── case.py              case.json、task.md、输出契约、材料发现
+│       ├── assemble.py          result.json 与各报告
+│       └── state.py             目录、状态、译文文件
+├── references/                  规则与约定（按需阅读）
+├── resources/seed_glossary.tsv  可复用的通用科研术语表
+├── examples/                    最小调用示例与演示案例
+└── eval/                        题集与评分表
+```
+
+## 怎么改
+
+| 想做的事 | 改哪里 |
+| --- | --- |
+| 增加学科术语 | `resources/seed_glossary.tsv` 追加行：原文、译名、领域，制表符分隔 |
+| 增加单位及其中文名 | `scripts/ltlib/invariants.py` 的 `UNITS` |
+| 增加逻辑提示词 | `invariants.py` 的 `NEGATION_CUES`：原文正则、译文对应词、类别 |
+| 增加图表编号的类别或中文说法 | `invariants.py` 的 `REF_CLASSES` |
+| 调整长度比阈值 | `scripts/ltlib/verify.py` 的 `_length` |
+| 认识新的小标题或参考文献标题 | `scripts/ltlib/segment.py` 的 `HEADING_NAME_RE`、`REFERENCES_RE` |
+| 认识新的契约字段名 | `scripts/ltlib/assemble.py` 的 `FIELD_RULES` |
+| 调整每批字数 | `prepare --batch-chars N`，或 `lt.py` 的 `DEFAULT_BATCH_CHARS` |
+| 调整时间提示 | `scripts/ltlib/state.py` 的 `SOFT_STOP_SECONDS`、`HARD_STOP_SECONDS` |
+| 支持新的材料格式 | 在 `extract.py` 增加一个返回段落块列表的函数，并在 `extract_document` 中登记 |
+
+## 测试
+
+仓库中的 `tests/` 目录（不随 Skill 提交）覆盖抽取、分段、术语、核验、对齐、契约映射和整条流程：
+
+```bash
+python -B -m unittest discover -s tests -t .
+```
+
+改动规则后先运行测试。新增规则时同时加两类用例：正确译文不报错，带一处缺陷的译文报出该缺陷。
+
+## 版本
+
+| 版本 | 内容 |
+| --- | --- |
+| 1.0.0 | 首个版本：分段编号、术语锁定与回填、分批翻译、保留项核验、句级对齐、契约驱动的结果组装 |
+
+## 许可
+
+MIT。种子术语表中的译名为通行译法的汇编，可自由使用和修改。

@@ -1,0 +1,19 @@
+{
+ "case_id": "trial-roks-full",
+ "topic": "文献翻译",
+ "domain_label": "quantum chemistry",
+ "materials": {
+  "paper": "paper.pdf",
+  "glossary": "glossary.tsv"
+ },
+ "output_contract": {
+  "translation": "string: 目标语言译文全文",
+  "bilingual_alignment": "array: 段落级双语对照，每项含段号、原文、译文与原文定位",
+  "glossary": "array: 术语表（原文术语、译名）",
+  "verification": "object: 数字/单位/公式/引用核验结果与人工确认清单",
+  "status": "string: success | partial | cannot_judge | refused，附原因",
+  "sources": "array",
+  "uncertainty": "array",
+  "change_records": "array"
+ }
+}

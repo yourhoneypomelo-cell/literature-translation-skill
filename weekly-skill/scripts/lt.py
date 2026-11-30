@@ -1,0 +1,1211 @@
+#!/usr/bin/env python3
+"""lt.py: a script-guided pipeline for translating scientific papers.
+
+Commands, in the order a run uses them:
+
+    prepare     read the case and the material, number the source paragraphs, propose terms,
+                write a first partial result.json
+    scope       limit what is translated: pages, paragraph IDs, sections or kinds
+    next        lock the glossary, check what was written so far, print the next batch to translate
+    import      take in a translation that already exists, to check it instead of translating
+    check       run every check on all translations and print the paragraphs to redo
+    finalize    write result.json, the bilingual text, the glossary and the verification report
+    status      say where the run stands and what to do next
+
+Folders: input /input, work /app/work, output /app/output. Override them with --input, --work and
+--output, or with the variables LT_INPUT_DIR, LT_WORK_DIR and LT_OUTPUT_DIR.
+Only the Python standard library is required.
+"""
+import sys
+
+sys.dont_write_bytecode = True
+
+import argparse  # noqa: E402
+import hashlib  # noqa: E402
+import json  # noqa: E402
+import os  # noqa: E402
+import re  # noqa: E402
+import time  # noqa: E402
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from ltlib import __version__, assemble, case as caselib, extract, invariants, segment, terms, verify  # noqa: E402
+from ltlib import state as st  # noqa: E402
+from ltlib.textutil import guess_lang, shorten  # noqa: E402
+
+SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+RESOURCE_DIR = os.path.join(SKILL_DIR, "resources")
+DEFAULT_BATCH_CHARS = 6000
+MAX_BATCH_SEGMENTS = 40
+WARN_LIST_LIMIT = 12               # paragraphs with warnings that `check` shows to the translator
+TITLE_WORDS = ("title", "\u6807\u9898", "\u9898\u76ee", "\u9898\u540d")   # scope --sections "Title;Abstract"
+
+
+def out(*lines):
+    for line in lines:
+        sys.stdout.write(line + "\n")
+
+
+def configure_output():
+    """Print UTF-8 on every platform, so that Chinese text survives a Windows console or a pipe."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+
+
+# --- shared steps --------------------------------------------------------------------------------
+
+def scope_ids(state, segments):
+    ids = state.get("scope", {}).get("ids")
+    if ids is None:
+        return None
+    return set(ids)
+
+
+def in_scope(state, segments):
+    wanted = scope_ids(state, segments)
+    return [s for s in segments if s.get("translate") and (wanted is None or s["id"] in wanted)]
+
+
+def plan_batches(state, segments):
+    """Split the paragraphs in scope into batches of about `batch_chars` source characters."""
+    limit = int(state.get("batch_chars") or DEFAULT_BATCH_CHARS)
+    batches = []
+    current = []
+    size = 0
+    for item in in_scope(state, segments):
+        length = len(item["text"])
+        if current and (size + length > limit or len(current) >= MAX_BATCH_SEGMENTS):
+            # A heading stays with the paragraph that follows it.
+            carry = []
+            while current and current[-1]["kind"] in ("heading", "title") and len(current) > 1:
+                carry.insert(0, current.pop())
+            batches.append(current)
+            current = carry
+            size = sum(len(c["text"]) for c in current)
+        current.append(item)
+        size += length
+    if current:
+        batches.append(current)
+    state["batches"] = [{"n": i + 1, "ids": [s["id"] for s in batch], "chars": sum(len(s["text"]) for s in batch)}
+                        for i, batch in enumerate(batches)]
+    return state["batches"]
+
+
+def glossary_path(state):
+    return os.path.join(state["work_dir"], "glossary.txt")
+
+
+def lock_path(state):
+    return os.path.join(state["work_dir"], "glossary.lock.json")
+
+
+def load_lock(state):
+    path = lock_path(state)
+    if not os.path.isfile(path):
+        return []
+    with open(path, encoding="utf-8") as handle:
+        return json.load(handle).get("entries", [])
+
+
+def lock_glossary(state, segments):
+    """Read glossary.txt, validate it and lock it. Returns (entries, lines for the report)."""
+    lines = []
+    path = glossary_path(state)
+    previous = load_lock(state)
+    if not os.path.isfile(path):
+        return previous, ["术语表文件不存在：%s" % st.show(path)]
+    with open(path, "rb") as handle:
+        text = handle.read().decode("utf-8-sig", "replace")
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    if state.get("glossary_hash") == digest and previous:
+        return previous, []
+    entries, problems = terms.parse_glossary_text(text, "agent")
+    case_keys = {terms.norm_key(e["source"]): e for e in state.get("case_glossary", [])}
+    for entry in entries:
+        match = case_keys.get(terms.norm_key(entry["source"]))
+        if match:
+            entry["origin"] = "case"
+            if entry["target"] != match["target"]:
+                lines.append("术语 \"%s\" 的译名与案例术语表不同，已按案例术语表锁定为 \"%s\"。"
+                             % (entry["source"], match["target"]))
+                entry["target"] = match["target"]
+    # Terms given by the case are binding even when the edited file dropped them.
+    present = {terms.norm_key(e["source"]) for e in entries}
+    for key, entry in case_keys.items():
+        if key not in present:
+            entries.append(dict(entry))
+    seed_keys = {terms.norm_key(e["source"]): e for e in terms.load_seed(RESOURCE_DIR)}
+    for entry in entries:
+        if entry["origin"] == "agent" and terms.norm_key(entry["source"]) in seed_keys and \
+                seed_keys[terms.norm_key(entry["source"])]["target"] == entry["target"]:
+            entry["origin"] = "seed"
+    locked, report = terms.lock(entries, previous)
+    unfilled = [p["source"] for p in problems]
+    if unfilled:
+        lines.append("未给译名、未锁定的术语 %d 条：%s" % (len(unfilled), "；".join(unfilled[:12]) +
+                                                 ("…" if len(unfilled) > 12 else "")))
+    for conflict in report["conflicts"]:
+        lines.append("术语 \"%s\" 出现两个译名，保留 \"%s\"，忽略 \"%s\"。"
+                     % (conflict["source"], conflict["kept"], conflict["ignored"]))
+    for same in report["same_target"]:
+        lines.append("注意：%s 共用译名 \"%s\"，请确认是否为同一概念。" % (" / ".join(same["sources"]), same["target"]))
+    matcher = terms.Matcher(locked)
+    first = {}
+    absent = []
+    scope = in_scope(state, segments)
+    counts = {}
+    for item in scope:
+        for entry, count in matcher.find(item["text"]):
+            first.setdefault(entry["source"], item["id"])
+            counts[entry["source"]] = counts.get(entry["source"], 0) + count
+    for entry in locked:
+        if entry["source"] not in first:
+            absent.append(entry["source"])
+    if absent:
+        lines.append("以下术语在翻译范围内的原文中未出现（保留在表中，不影响核验）：%s"
+                     % ("；".join(absent[:10]) + ("…" if len(absent) > 10 else "")))
+    assemble.write_json(lock_path(state), {"entries": locked, "first": first, "counts": counts,
+                                           "locked_at": time.strftime("%Y-%m-%dT%H:%M:%S")})
+    state["glossary_hash"] = digest
+    state["glossary_locked"] = True
+    state["first_occurrence"] = first
+    detail = "锁定术语 %d 条" % len(locked)
+    if previous:
+        detail += "；较上次新增 %d、改译 %d、删除 %d" % (len(report["added"]), len(report["changed"]),
+                                              len(report["removed"]))
+        for change in report["changed"]:
+            st.record(state, "glossary_change", "术语 %s 的译名由“%s”改为“%s”，已回填到全部已译段落"
+                      % (change["source"], change["from"], change["to"]))
+            state.setdefault("retargets", []).append(change)
+    st.record(state, "glossary_lock", detail)
+    lines.insert(0, "术语表已锁定 %d 条（案例 %d，种子 %d，本次确定 %d）。" % (
+        len(locked), sum(1 for e in locked if e["origin"] == "case"),
+        sum(1 for e in locked if e["origin"] == "seed"), sum(1 for e in locked if e["origin"] == "agent")))
+    return locked, lines
+
+
+def apply_retargets(state, translations):
+    """After a locked translation changed, replace the old one in what was already translated."""
+    changed = {}
+    for change in state.get("retargets", []):
+        old, new = change["from"], change["to"]
+        if not old or old == new:
+            continue
+        for sid, text in translations.items():
+            if old in text:
+                translations[sid] = text.replace(old, new)
+                changed[sid] = changed.get(sid, 0) + 1
+    return changed
+
+
+def ocr_reason(problem):
+    """Why OCR added nothing, in the language of the result. Unknown reasons are passed through."""
+    known = {"OCR is disabled": "已用 --no-ocr 禁用 OCR",
+             "no OCR engine (tesseract) is installed": "环境中没有 OCR 工具（tesseract）"}
+    return known.get(problem, problem)
+
+
+def extraction_notes(state, segments):
+    """Limits and uncertainty that come from reading the source, not from translating it.
+
+    Only the part of the source between the first and the last paragraph in scope is described.
+    """
+    limits = []
+    uncertainty = []
+    source = state.get("source", {})
+    first, last = assemble.scope_range(segments, scope_ids(state, segments))
+    segments = segments[first:last + 1]
+    by_kind = {}
+    for item in segments:
+        by_kind[item["kind"]] = by_kind.get(item["kind"], 0) + 1
+    if source.get("ocr"):
+        text = "原文文字由 OCR 识别得到（%s），可能含识别错误，译文应对照原件抽查。" % source.get("method")
+        limits.append({"text": text, "blocking": False})
+        uncertainty.append({"id": None, "type": "extraction", "text": text})
+    if source.get("ocr_pending"):
+        text = "OCR 因单次时限未完成，尚未识别的页：%s。" % source["ocr_pending"]
+        limits.append({"text": text, "blocking": True})
+    if source.get("ocr_failed"):
+        text = "OCR 在以下页失败，这些页的内容未进入译文：第 %s 页。" % source["ocr_failed"]
+        limits.append({"text": text, "blocking": True})
+        uncertainty.append({"id": None, "type": "extraction", "text": text})
+    layer = source.get("text_layer") or {}
+    if layer.get("scanned_pages") and not source.get("ocr"):
+        text = "以下页没有文字层且未能 OCR，内容未进入译文：第 %s 页。" % \
+            ",".join(str(p) for p in layer["scanned_pages"][:40])
+        if source.get("ocr_problem"):
+            text += "OCR 未成功的原因：%s。" % ocr_reason(source["ocr_problem"])
+        limits.append({"text": text, "blocking": True})
+        uncertainty.append({"id": None, "type": "extraction", "text": text})
+    for warning in source.get("warnings", []):
+        if "time limit" in warning:
+            limits.append({"text": "抽取因时限提前结束：%s" % warning, "blocking": True})
+    if by_kind.get("formula") and state.get("source", {}).get("type") == "pdf":
+        text = ("%d 处行间公式按版面抽取的文字原样保留；上下标与分式的排版信息在抽取中丢失，"
+                "符号顺序可能与原式不同，请以原 PDF 对应页为准。") % by_kind["formula"]
+        limits.append({"text": text, "blocking": False})
+        uncertainty.append({"id": None, "type": "extraction", "text": text})
+    tables = [s for s in segments if s["kind"] == "table" and not s.get("translate")]
+    if tables:
+        text = "%d 个表格的表体按抽取文字原样保留（未翻译，行列结构可能丢失）：%s。" % (
+            len(tables), "、".join(s["id"] for s in tables[:12]))
+        limits.append({"text": text, "blocking": False})
+        uncertainty.append({"id": None, "type": "extraction", "text": text})
+    garbled = [s["id"] for s in segments if "garbled" in s.get("flags", [])]
+    if garbled:
+        text = "以下段落的抽取文字疑似乱码或残缺，译文可信度低：%s。" % "、".join(garbled[:20])
+        limits.append({"text": text, "blocking": False})
+        uncertainty.append({"id": None, "type": "extraction", "text": text})
+    if by_kind.get("figure_text"):
+        uncertainty.append({"id": None, "type": "extraction",
+                            "text": "图内文字 %d 处按原样保留，未翻译。" % by_kind["figure_text"]})
+    if by_kind.get("reference"):
+        uncertainty.append({"id": None, "type": "convention",
+                            "text": "参考文献列表 %d 条按学术惯例保留原文，未翻译。" % by_kind["reference"]})
+    for note in state.get("notes", []):
+        limits.append({"text": note, "blocking": False})
+    return limits, uncertainty
+
+
+def refresh(state, segments_data, final=False):
+    """Check everything written so far and rewrite result.json. Returns (report, result, canon, contract)."""
+    segments = segments_data["segments"]
+    translations, notes, per_file = st.load_translations(state["work_dir"])
+    apply_retargets(state, translations)
+    entries = load_lock(state)
+    wanted = scope_ids(state, segments)
+    for sid, items in notes.items():
+        for note in items:
+            if note["type"] == "skip" and sid not in translations:
+                translations.pop(sid, None)
+    report = verify.check_all(segments, translations, entries, state["target_lang"], notes, wanted)
+    limits, uncertainty = extraction_notes(state, segments)
+    backfills = [(r["id"], c) for r in report["results"] for c in r["changes"]]
+    changes = list(state.get("changes", []))
+    if backfills:
+        grouped = {}
+        for sid, change in backfills:
+            key = "%s: %s -> %s" % (change["term"], change["from"], change["to"])
+            grouped.setdefault(key, []).append(sid)
+        for key, ids in grouped.items():
+            changes.append({"time": time.strftime("%H:%M:%S"), "elapsed_s": st.elapsed(state),
+                            "action": "glossary_backfill",
+                            "detail": "脚本按锁定术语回填 %s，涉及 %s" % (key, "、".join(ids))})
+    fixes = [f for f in per_file if f["file"].lower().startswith("fix")]
+    for item in fixes:
+        # A fix file may rewrite paragraphs, acknowledge a false alarm, add a note, or do several of these.
+        parts = []
+        if item["ids"]:
+            parts.append("重写了 %s 的译文" % "、".join(item["ids"]))
+        for kind, label in (("ack", "确认为误报并保留原译"), ("uncertain", "补充存疑说明"), ("note", "补充译注"),
+                            ("skip", "标记为不译")):
+            ids = sorted(set(sid for sid, note_type in item.get("notes", []) if note_type == kind))
+            if ids:
+                parts.append("%s：%s" % (label, "、".join(ids)))
+        if not parts:
+            continue
+        try:
+            modified = os.path.getmtime(os.path.join(state["work_dir"], "tr", item["file"]))
+            stamp = time.strftime("%H:%M:%S", time.localtime(modified))
+            used = max(0, int(modified - state["t0"])) + st.START_OFFSET_SECONDS
+        except (OSError, KeyError):
+            stamp, used = "", None
+        changes.append({"time": stamp, "elapsed_s": used, "action": "revision",
+                        "detail": "%s %s" % (item["file"], "；".join(parts))})
+    untranslated = [r["id"] for r in report["results"] if r["state"] == "missing"]
+    handover = ""
+    if untranslated:
+        handover = ("未译段落：%s%s。接手方式：运行 `%s` 取得下一批原文，把译文写入 %s/tr/ 后运行 `%s`。" % (
+            "、".join(untranslated[:30]), "…" if len(untranslated) > 30 else "", st.script_command("next"),
+            st.show(state["work_dir"]), st.script_command("finalize")))
+    elif report["metrics"]["errors"]:
+        handover = ("仍有核验错误的段落见 verification.errors；接手方式：把改正后的整段写入 %s/tr/fix_NN.txt"
+                    "（格式同批次文件），再运行 `%s`。" % (st.show(state["work_dir"]), st.script_command("finalize")))
+    extra = {}
+    extra_path = os.path.join(state["work_dir"], "extra_fields.json")
+    extra_problem = None
+    if os.path.isfile(extra_path):
+        try:
+            with open(extra_path, encoding="utf-8-sig") as handle:
+                loaded = json.load(handle)
+            if isinstance(loaded, dict):
+                extra = loaded
+            else:
+                extra_problem = "extra_fields.json 必须是一个 JSON 对象"
+        except ValueError as exc:
+            extra_problem = "extra_fields.json 不是合法 JSON：%s" % exc
+    output_dir = state["output_dir"]
+    artifacts = []
+    if final:
+        artifacts = [st.show(os.path.join(output_dir, name)) for name in
+                     ("result.json", "bilingual.md", "glossary.tsv", "verification_report.md",
+                      "sentence_alignment.tsv")]
+    source = state.get("source", {})
+    sources = [{
+        "file": source.get("name"), "type": source.get("type"), "pages": source.get("pages"),
+        "bytes": source.get("bytes"), "sha256": source.get("sha256"),
+        "extraction": {"method": source.get("method"), "attempts": source.get("attempts"),
+                       "text_layer": source.get("text_layer"), "warnings": source.get("warnings")},
+        "paragraphs": len(segments),
+        "location_scheme": "段号 P001… 按原文阅读顺序编号；page 为文件的物理页码；句号在段内从 1 起编；"
+                           "每段的 location 给出页码与所属小标题",
+    }]
+    for item in state.get("case_glossary_sources", []):
+        sources.append({"file": item["from"], "type": "glossary", "entries": item["entries"]})
+    context = {
+        "case_id": state["case"]["id"], "contract_fields": state["case"].get("contract_fields", []),
+        "contract_path": state["case"].get("contract_path"), "segments": segments,
+        "translations": translations, "report": report, "notes": notes, "scope": wanted,
+        "target_lang": state["target_lang"], "source_lang": state.get("source_lang"),
+        "target_reason": state.get("target_reason"), "scope_text": state.get("scope", {}).get("text"),
+        "glossary": entries, "uncertainty": uncertainty, "limits": limits,
+        "dropped": segments_data.get("dropped", []), "sources": sources, "change_records": changes,
+        "handover": handover, "extra_fields": extra, "artifacts": artifacts,
+        "elapsed": st.elapsed(state),
+        "timing": {"elapsed_s": st.elapsed(state), "script_calls": state.get("calls", 0),
+                   "note": "elapsed time counts from the first script call plus %d s for the steps before it"
+                           % st.START_OFFSET_SECONDS},
+        "no_text_reason": state.get("no_text_reason"),
+        "refused": state.get("refused"),
+    }
+    result, canon, contract = assemble.build_result(context)
+    assemble.write_json(os.path.join(output_dir, "result.json"), result)
+    assemble.write_json(os.path.join(state["work_dir"], "verification.json"),
+                        {"metrics": report["metrics"], "errors": canon["verification"]["errors"],
+                         "needs_human_review": canon["verification"]["needs_human_review"]})
+    if final:
+        st.write_text(os.path.join(output_dir, "bilingual.md"), canon["bilingual_text"])
+        st.write_text(os.path.join(output_dir, "glossary.tsv"), canon["glossary_text"])
+        st.write_text(os.path.join(output_dir, "sentence_alignment.tsv"), assemble.sentence_table(canon["pairs"]))
+        st.write_text(os.path.join(output_dir, "verification_report.md"),
+                      assemble.verification_markdown(canon["status"], canon, context))
+    return report, result, canon, contract, extra_problem
+
+
+def time_advice(state):
+    used = st.elapsed(state)
+    if used >= st.HARD_STOP_SECONDS:
+        return "⛔ 已用时约 %d 秒（预算 %d 秒）：不要再翻译新批次，立刻运行 finalize。" % (used, st.RUN_BUDGET_SECONDS)
+    if used >= st.SOFT_STOP_SECONDS:
+        return "⚠ 已用时约 %d 秒（预算 %d 秒）：译完手头这一批就运行 finalize，未译部分会如实标注。" % (
+            used, st.RUN_BUDGET_SECONDS)
+    return "⏱ 已用时约 %d 秒 / 预算 %d 秒。" % (used, st.RUN_BUDGET_SECONDS)
+
+
+def need_state(args):
+    _, work_dir, _, _ = st.resolve_dirs(args, for_prepare=False)
+    state = st.load_state(work_dir)
+    if state is None:
+        out("错误：在 %s 找不到工作状态。请先运行：%s" % (st.show(work_dir), st.script_command("prepare")))
+        sys.exit(2)
+    state["calls"] = state.get("calls", 0) + 1
+    return state
+
+
+# --- prepare -------------------------------------------------------------------------------------
+
+def choose_source(args, input_dir, work_dir, case, materials):
+    """Return (path, label, problem). The label names the file as the case shows it."""
+    if args.source:
+        path = os.path.abspath(args.source)
+        if not os.path.isfile(path):
+            candidate = os.path.join(input_dir, args.source)
+            if os.path.isfile(candidate):
+                path = candidate
+            else:
+                return None, None, "指定的原文不存在：%s" % args.source
+        return path, os.path.basename(path), None
+    primary = materials.get("primary")
+    if primary is None:
+        return None, None, "在 %s 中没有找到可作为原文的材料（PDF、DOCX、TeX、HTML、Markdown、文本或 case.json 内的长文本）。" \
+            % st.show(input_dir)
+    if primary.get("inline"):
+        item = next(i for i in materials["inline"] if i["json_path"] == primary["json_path"])
+        path = os.path.join(work_dir, "inline_source.md")
+        st.write_text(path, item["text"])
+        return path, "case.json " + primary["json_path"], None
+    return primary["path"], primary["name"], None
+
+
+def write_source_listing(work_dir, segments):
+    lines = ["# 原文分段", "",
+             "每段一行：段号、类型、页码、原文。标 `=` 的段保留原文，不翻译。", ""]
+    for item in segments:
+        mark = "" if item.get("translate") else "="
+        page = "p.%s" % item["page"] if item.get("page") else ""
+        lines.append("[%s%s|%s|%s] %s" % (item["id"], mark, item["kind"], page, item["text"].replace("\n", " ⏎ ")))
+    st.write_text(os.path.join(work_dir, "source.md"), "\n".join(lines) + "\n")
+
+
+def write_glossary_template(state, candidates, case_entries, overwrite):
+    path = glossary_path(state)
+    if os.path.isfile(path) and not overwrite:
+        return False
+    lines = [
+        "# 术语表：每行一条，格式  原文术语 => 译名 | avoid: 禁用译法1; 禁用译法2 | note: 依据或说明",
+        "# 没有译名的行不会被锁定。带 [case] 的条目来自案例，译名不可改。",
+    ]
+    for entry in case_entries:
+        line = "%s => %s" % (entry["source"], entry["target"])
+        if entry.get("avoid"):
+            line += " | avoid: " + "; ".join(entry["avoid"])
+        lines.append(line + " | note: [case]" + (" " + entry["note"] if entry.get("note") else ""))
+    for candidate in candidates:
+        if candidate.get("suggest"):
+            lines.append("%s => %s | note: 种子术语表建议，可改" % (candidate["term"], candidate["suggest"]))
+        else:
+            extra = " | note: 缩写 %s" % candidate["acronym"] if candidate.get("acronym") else ""
+            lines.append("%s => %s" % (candidate["term"], extra))
+    st.write_text(path, "\n".join(lines) + "\n")
+    return True
+
+
+def cmd_prepare(args):
+    started = time.time()
+    input_dir, work_dir, output_dir, notes = st.resolve_dirs(args, for_prepare=True)
+    previous = st.load_state(work_dir)
+    state = {
+        "version": 1, "t0": previous["t0"] if previous else started, "calls": (previous or {}).get("calls", 0) + 1,
+        "input_dir": input_dir, "work_dir": work_dir, "output_dir": output_dir, "skill_dir": SKILL_DIR,
+        "changes": (previous or {}).get("changes", []), "notes": notes,
+        "batch_chars": args.batch_chars or (previous or {}).get("batch_chars") or DEFAULT_BATCH_CHARS,
+    }
+    for key in ("glossary_hash", "glossary_locked", "retargets", "first_occurrence"):
+        if previous and key in previous:
+            state[key] = previous[key]
+    case, case_path, case_problems = caselib.find_case(input_dir)
+    task_text, task_path = caselib.find_task(input_dir, (os.getcwd(), "/app", os.path.dirname(input_dir)))
+    cid, id_basis = caselib.case_id(case, case_path)
+    contract, contract_path = caselib.find_contract(case) if case else (None, None)
+    fields = caselib.parse_contract(contract) if contract is not None else []
+    state["case"] = {"path": case_path, "id": cid, "id_basis": id_basis, "task_path": task_path,
+                     "contract_path": contract_path, "contract_fields": fields, "problems": case_problems}
+    materials = caselib.discover_materials(input_dir, case, case_path, task_path)
+    case_entries, case_sources = caselib.case_glossary_entries(materials)
+    state["case_glossary"] = case_entries
+    state["case_glossary_sources"] = case_sources
+    path, label, problem = choose_source(args, input_dir, work_dir, case, materials)
+    segments = []
+    dropped = []
+    stats = {}
+    ir = None
+    if path:
+        try:
+            pages = extract.parse_page_spec(args.read_pages) if args.read_pages else None
+            ir = extract.extract_document(path, pages=pages, deadline=started + 38, cache_dir=work_dir,
+                                          allow_ocr=not args.no_ocr, force_ocr=args.ocr)
+        except (extract.ExtractError, ValueError) as exc:
+            problem = "原文无法读取：%s" % exc
+    source_info = {"name": label, "path": path, "type": None}
+    if path and os.path.isfile(path):
+        digest = hashlib.sha256()
+        with open(path, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(chunk)
+        source_info["sha256"] = digest.hexdigest()
+        source_info["bytes"] = os.path.getsize(path)
+    if ir is not None:
+        source_info.update({
+            "type": ir.get("source_type"), "method": ir.get("method"), "pages": ir.get("page_count") or None,
+            "text_layer": ir.get("text_layer"), "warnings": ir.get("warnings", []),
+            "attempts": ir.get("attempts", []), "ocr": bool(ir.get("ocr")),
+            "ocr_pending": extract._compact_numbers(ir["ocr_pending_pages"]) if ir.get("ocr_pending_pages") else "",
+            "ocr_failed": extract._compact_numbers(ir["ocr_failed_pages"]) if ir.get("ocr_failed_pages") else "",
+            "ocr_problem": ir.get("ocr_problem") or "",
+        })
+        sample = "\n".join(
+            line["text"] for page in ir.get("pages", [])[:8] for block in page["blocks"] for line in block["lines"]
+        ) if ir.get("layout") else "\n".join(block["text"] for block in ir.get("blocks", [])[:200])
+        source_lang = guess_lang(sample) if sample.strip() else None
+        if source_lang in ("mixed", "none", None):
+            source_lang = "zh" if source_lang == "mixed" and args.target == "en" else "en"
+        target_lang, target_reason = (args.target, "命令行参数 --target") if args.target else \
+            caselib.detect_target(task_text, case, source_lang)
+        if target_lang == source_lang:
+            source_lang = "zh" if target_lang == "en" else "en"
+        segments, dropped, stats = segment.build_segments(ir, target_lang)
+        state["source_lang"] = source_lang
+        state["target_lang"] = target_lang
+        state["target_reason"] = target_reason
+        if not segments:
+            # The file was opened but holds no text that can be read. Say why, as far as it is known.
+            layer = ir.get("text_layer") or {}
+            if layer.get("pages") and layer.get("chars_per_page", 0) < 80:
+                problem = "PDF 共 %d 页，没有可读的文字层（扫描件或图片）" % layer["pages"]
+                if ir.get("ocr_problem"):
+                    problem += "；OCR 未成功：%s" % ocr_reason(ir["ocr_problem"])
+            else:
+                problem = "文件已打开，但其中没有可读出的文字"
+            state["no_text_reason"] = problem
+    else:
+        state["source_lang"] = None
+        state["target_lang"] = args.target or "zh"
+        state["target_reason"] = "命令行参数 --target" if args.target else "默认（未读到原文）"
+        state["no_text_reason"] = problem
+    state["source"] = source_info
+    for item in segments:
+        item["protected"] = invariants.summary(invariants.extract(item["text"]), 14) if item.get("translate") else []
+    digest = hashlib.sha256("\n".join(s["id"] + s["text"] for s in segments).encode("utf-8")).hexdigest()
+    state["segments_hash"] = digest
+    same = bool(previous) and previous.get("segments_hash") == digest
+    # A scope names paragraph IDs. It is kept only when the numbering did not change.
+    state["scope"] = previous.get("scope") if same and previous.get("scope") else \
+        {"ids": None, "text": "全部可译段落"}
+    if previous and not same and previous.get("scope", {}).get("ids") is not None:
+        state["notes"].append("重新分段后段号发生变化，翻译范围已重置为全部可译段落；如需限定范围请重新运行 scope")
+    segments_data = {"segments": segments, "dropped": dropped, "stats": stats}
+    assemble.write_json(os.path.join(work_dir, "segments.json"), segments_data)
+    os.makedirs(os.path.join(work_dir, "tr"), exist_ok=True)
+    candidates = []
+    if segments:
+        write_source_listing(work_dir, segments)
+        seed = terms.load_seed(RESOURCE_DIR)
+        candidates = terms.mine_candidates(segments, case_entries, seed, args.candidates)
+        rows = ["term\tcount\twhere\tfirst\tsuggest\torigin"]
+        for c in candidates:
+            rows.append("\t".join([c["term"], str(c["count"]), ",".join(c["where"]), c.get("first") or "",
+                                   c.get("suggest") or "", c["origin"]]))
+        st.write_text(os.path.join(work_dir, "term_candidates.tsv"), "\n".join(rows) + "\n")
+        write_glossary_template(state, candidates, case_entries, args.reset)
+    batches = plan_batches(state, segments)
+    st.record(state, "prepare", "读取 %s（抽取方式 %s）；分段编号 %d 段，剔除页眉页脚等 %d 处" % (
+        label or "（无原文）", source_info.get("method") or "无", len(segments), len(dropped)))
+    st.save_state(state)
+    report, result, canon, contract_report, _ = refresh(state, segments_data)
+    st.save_state(state)
+    # --- briefing ---
+    out("[lt %s] prepare 完成，用时 %.1f 秒。%s" % (__version__, time.time() - started, time_advice(state)))
+    out("案例：case_id = %s（来源：%s）" % (cid, id_basis))
+    for item in case_problems:
+        out("  ! " + item)
+    out("任务文件：%s" % (st.show(task_path) if task_path else "未找到 task.md，请自行确认任务要求"))
+    if fields:
+        out("输出契约（%d 个字段，位置 %s）：" % (len(fields), contract_path))
+        for field, item in zip(fields, contract_report):
+            kind = "[%s]" % field["type"] if field.get("type") else ""
+            if item["filled_by"] == "skill":
+                how = "脚本自动填充（%s）" % item["provider"]
+                if item.get("missing"):
+                    how += "；★ 其中需要你填写：" + "、".join("\"%s\"" % m for m in item["missing"])
+            elif item["filled_by"] == "agent":
+                how = "已由 extra_fields.json 提供"
+            else:
+                how = "★ 需要你填写：在 %s/extra_fields.json 里给出 \"%s\"" % (st.show(work_dir), field["name"])
+            hint = "  说明：" + shorten(field["hint"], 90) if field.get("hint") else ""
+            out("  - %s %s → %s%s" % (field["name"], kind, how, hint))
+    else:
+        out("输出契约：case.json 中未找到 output_contract；result.json 将包含 case_id、status、sources、"
+            "uncertainty、change_records 与 skill_output。")
+    if not segments:
+        out("原文：未能读取。原因：%s" % (problem or "未知"))
+        listed = [f for f in materials["files"]]
+        if listed:
+            out("输入目录中的文件：" + "；".join("%s(%s,%d字节)" % (f["name"], f["type"], f["bytes"]) for f in listed[:15]))
+        out("已写入 %s（状态：无法判断）。" % st.show(os.path.join(output_dir, "result.json")))
+        out("下一步：确认原文文件后运行  %s" % st.script_command("prepare --source <原文路径>"))
+        out("  如原文是扫描件且无 OCR 工具，可把你能读出的文字存为文本文件再用 --source 指定；读不出的部分如实说明。")
+        return 0
+    text_layer = source_info.get("text_layer") or {}
+    out("原文：%s（%s%s，抽取方式 %s）" % (
+        label, source_info.get("type"), "，%s 页" % source_info["pages"] if source_info.get("pages") else "",
+        source_info.get("method")))
+    others = [f for f in materials["files"] if f["role"] == "document" and f["path"] != path]
+    if others:
+        out("  其他候选材料：%s（如应翻译的是其中之一，用 prepare --source 指定）" % "；".join(
+            "%s(%s)" % (f["name"], f["type"]) for f in others[:6]))
+    for warning in source_info.get("warnings", [])[:4]:
+        out("  ! " + warning)
+    for note in state.get("notes", []):
+        out("  ! " + note)
+    if text_layer.get("scanned_pages") and not source_info.get("ocr"):
+        out("  ! 无文字层的页：%s" % ",".join(str(p) for p in text_layer["scanned_pages"][:30]))
+    if source_info.get("ocr_pending"):
+        out("  ! OCR 未完成（剩余页 %s）：再次运行 prepare 继续识别。" % source_info["ocr_pending"])
+    by_kind = stats.get("by_kind", {})
+    kinds = "、".join("%s %d%s" % (assemble.KIND_LABEL.get(k, k), v, "" if k in segment.TRANSLATABLE_KINDS else "[保留原文]")
+                     for k, v in sorted(by_kind.items(), key=lambda kv: -kv[1]))
+    out("分段：共 %d 段（%s）；剔除页眉页脚等 %d 处。完整分段见 %s" % (
+        len(segments), kinds, len(dropped), st.show(os.path.join(work_dir, "source.md"))))
+    joined = sum(1 for s in segments if any(f.startswith("joined_across") for f in s.get("flags", [])))
+    if joined:
+        out("  已自动接续跨栏/跨页段落 %d 段。" % joined)
+    out("语言：%s → %s（依据：%s）" % (state["source_lang"], state["target_lang"], state["target_reason"]))
+    scope = in_scope(state, segments)
+    out("翻译范围：%s，共 %d 段、约 %d 字符，分 %d 批。" % (
+        state["scope"]["text"], len(scope), sum(len(s["text"]) for s in scope), len(batches)))
+    hints = caselib.scope_hints(task_text, case)
+    if hints:
+        out("  任务中与范围有关的字眼：" + "、".join("“%s”" % h["match"][:30] for h in hints[:8]) +
+            "（以 task.md 原文为准，由你决定是否限定范围）")
+    out("术语：案例术语表 %d 条；候选 %d 条已写入 %s（其中种子表给出建议译名 %d 条）。" % (
+        len(case_entries), len(candidates), st.show(glossary_path(state)),
+        sum(1 for c in candidates if c.get("suggest"))))
+    if candidates:
+        shown = []
+        for c in candidates[:24]:
+            tag = "→%s" % c["suggest"] if c.get("suggest") else ""
+            shown.append("%s(%d)%s" % (c["term"], c["count"], tag))
+        out("  候选（出现次数）：" + " · ".join(shown))
+    out("已保存部分结果：%s（状态：%s）" % (st.show(os.path.join(output_dir, "result.json")), canon["status"]["label"]))
+    out("下一步：")
+    out("  1) 若任务只要求翻译部分内容，先限定范围，例如：%s" % st.script_command("scope --pages 2-3"))
+    out("     （也可用 --ids P010-P040、--sections \"Title;Abstract;2\"、--first 20；查看帮助：scope -h）")
+    out("  2) 用 write 工具重写 %s：给候选术语定译名，每行  原文术语 => 译名" % st.show(glossary_path(state)))
+    out("  3) 运行  %s  取得第 1 批原文" % st.script_command("next"))
+    return 0
+
+
+# --- scope ---------------------------------------------------------------------------------------
+
+def expand_ids(spec, segments):
+    known = [s["id"] for s in segments]
+    index = {sid: i for i, sid in enumerate(known)}
+    chosen = []
+    for part in re.split(r"[,\uff0c;\s]+", spec.strip()):
+        if not part:
+            continue
+        match = re.match(r"^(P?\d+)\s*[-\u2013\u2014~\uff5e]\s*(P?\d+)$", part, re.I)
+
+        def norm(token):
+            digits = re.sub(r"\D", "", token)
+            width = len(known[0]) - 1 if known else 3
+            return "P" + digits.zfill(width)
+
+        if match:
+            low, high = norm(match.group(1)), norm(match.group(2))
+            if low in index and high in index:
+                a, b = sorted((index[low], index[high]))
+                chosen.extend(known[a:b + 1])
+        else:
+            sid = norm(part)
+            if sid in index:
+                chosen.append(sid)
+    return chosen
+
+
+def heading_depth(text):
+    match = re.match(r"^\s*(\d{1,2}(?:\.\d{1,2}){0,3})\.?\s", text)
+    if match:
+        return match.group(1).count(".") + 1
+    if re.match(r"^\s*[IVX]{1,5}\.\s", text):
+        return 1
+    if re.match(r"^\s*[A-Z]\.\s", text):
+        return 2
+    if segment.HEADING_NAME_RE.match(text.strip()):
+        return 1
+    return 2
+
+
+def cmd_scope(args):
+    state = need_state(args)
+    data = st.load_segments(state["work_dir"])
+    segments = data["segments"]
+    changed_kinds = []
+    if args.add_kinds:
+        for kind in re.split(r"[,\s]+", args.add_kinds.strip()):
+            for item in segments:
+                if item["kind"] == kind and not item.get("translate"):
+                    item["translate"] = True
+                    item["why_not"] = None
+                    item["protected"] = invariants.summary(invariants.extract(item["text"]), 14)
+            changed_kinds.append("+" + kind)
+    if args.drop_kinds:
+        for kind in re.split(r"[,\s]+", args.drop_kinds.strip()):
+            for item in segments:
+                if item["kind"] == kind and item.get("translate"):
+                    item["translate"] = False
+                    item["why_not"] = "按任务范围，%s 类内容不翻译" % kind
+            changed_kinds.append("-" + kind)
+    chosen = None
+    parts = []
+    if args.all:
+        chosen = None
+        parts.append("全部可译段落")
+    if args.pages:
+        pages = extract.parse_page_spec(args.pages)
+        chosen = [s["id"] for s in segments if s.get("page") in pages or
+                  (s.get("page") and s.get("page_end") and any(p in pages for p in
+                                                               range(s["page"], s["page_end"] + 1)))]
+        parts.append("第 %s 页" % args.pages)
+    if args.ids:
+        ids = expand_ids(args.ids, segments)
+        chosen = ids if chosen is None else [i for i in chosen if i in set(ids)]
+        parts.append("段落 %s" % args.ids)
+    if args.sections:
+        wanted = [w.strip().lower() for w in re.split(r"[;\uff1b|]", args.sections) if w.strip()]
+        picked = []
+        active_depth = None
+        for item in segments:
+            if item["kind"] == "title" and any(w in TITLE_WORDS for w in wanted):
+                # The title is asked for by name. It opens no section, so only the title itself is taken.
+                picked.append(item["id"])
+                continue
+            if item["kind"] in ("heading", "title"):
+                low = item["text"].lower()
+                bare = re.sub(r"^\s*((\d{1,2}(\.\d{1,2}){0,3}\.?)|([ivx]{1,5}\.)|([a-z]\.))\s+", "", low)
+                number = re.match(r"^\s*(\d{1,2}(?:\.\d{1,2}){0,3})", low)
+                hit = any(w == bare.strip(" .:") or w in bare or (number and w == number.group(1)) or
+                          (item.get("role") and w == item["role"]) for w in wanted)
+                depth = heading_depth(item["text"])
+                if hit:
+                    active_depth = depth
+                    picked.append(item["id"])
+                    continue
+                if active_depth is not None and depth <= active_depth:
+                    active_depth = None
+            if active_depth is not None:
+                picked.append(item["id"])
+            elif item.get("role") and item["role"] in wanted and item["kind"] != "heading":
+                picked.append(item["id"])
+        chosen = picked if chosen is None else [i for i in chosen if i in set(picked)]
+        parts.append("章节 %s" % args.sections)
+    if args.first:
+        pool = [s["id"] for s in segments if s.get("translate") and (chosen is None or s["id"] in set(chosen))]
+        chosen = pool[:args.first]
+        parts.append("前 %d 段" % args.first)
+    if args.include:
+        extra = expand_ids(args.include, segments)
+        for item in segments:
+            if item["id"] in extra and not item.get("translate"):
+                item["translate"] = True
+                item["why_not"] = None
+                item["protected"] = invariants.summary(invariants.extract(item["text"]), 14)
+        if chosen is not None:
+            chosen = chosen + [i for i in extra if i not in set(chosen)]
+        parts.append("另加 %s" % args.include)
+    if args.exclude:
+        gone = set(expand_ids(args.exclude, segments))
+        base = chosen if chosen is not None else [s["id"] for s in segments if s.get("translate")]
+        chosen = [i for i in base if i not in gone]
+        parts.append("不含 %s" % args.exclude)
+    if chosen is not None:
+        order = {s["id"]: i for i, s in enumerate(segments)}
+        chosen = sorted(set(chosen), key=lambda sid: order[sid])
+    if not parts and not changed_kinds:
+        out("用法示例：scope --pages 2-3 | --ids P010-P040 | --sections \"Abstract;2\" | --first 20 | --all")
+        out("          --add-kinds table,reference | --drop-kinds caption | --include P012 | --exclude P044")
+        return 2
+    if parts:
+        state["scope"] = {"ids": chosen, "text": "；".join(parts)}
+    if changed_kinds:
+        state["scope"]["text"] = (state["scope"].get("text") or "") + "〔类型调整 " + " ".join(changed_kinds) + "〕"
+    if args.batch_chars:
+        state["batch_chars"] = args.batch_chars
+    assemble.write_json(os.path.join(state["work_dir"], "segments.json"), data)
+    batches = plan_batches(state, segments)
+    st.record(state, "scope", "翻译范围设为：" + state["scope"]["text"])
+    st.save_state(state)
+    refresh(state, data)
+    st.save_state(state)
+    scope = in_scope(state, segments)
+    out("翻译范围已设为：%s" % state["scope"]["text"])
+    out("共 %d 段、约 %d 字符，分 %d 批。%s" % (len(scope), sum(len(s["text"]) for s in scope), len(batches),
+                                          time_advice(state)))
+    if scope:
+        out("首段 %s：%s" % (scope[0]["id"], shorten(scope[0]["text"], 70)))
+        out("末段 %s：%s" % (scope[-1]["id"], shorten(scope[-1]["text"], 70)))
+    else:
+        out("! 范围内没有可译段落，请检查参数（查看 %s）。" % st.show(os.path.join(state["work_dir"], "source.md")))
+    out("下一步：写好术语表后运行  %s" % st.script_command("next"))
+    return 0
+
+
+# --- next ----------------------------------------------------------------------------------------
+
+def batch_block(state, segments, batch, entries, translations, total):
+    by_id = {s["id"]: s for s in segments}
+    todo = [by_id[sid] for sid in batch["ids"] if sid not in translations]
+    target = os.path.join(state["work_dir"], "tr", "batch_%02d.txt" % batch["n"])
+    part = 2
+    while os.path.exists(target):
+        # Part of this batch is already written. The rest goes to a new file, so that nothing
+        # written before is overwritten.
+        target = os.path.join(state["work_dir"], "tr", "batch_%02d_part%d.txt" % (batch["n"], part))
+        part += 1
+    lines = ["===== 第 %d/%d 批（%d 段，约 %d 字符）→ 用 write 工具写入 %s =====" % (
+        batch["n"], total, len(todo), sum(len(s["text"]) for s in todo), st.show(target))]
+    lines.append("写法：每段先写一行 `@@ 段号`，下一行起写该段完整译文；只写译文，不写原文，不合并也不跳过任何一段。")
+    text = "\n".join(s["text"] for s in todo)
+    if entries:
+        found = terms.Matcher(entries).find(text)
+        if found:
+            first = state.get("first_occurrence", {})
+            ids = set(s["id"] for s in todo)
+            shown = []
+            for entry, count in sorted(found, key=lambda item: item[0]["source"].lower()):
+                mark = "〔首现〕" if first.get(entry["source"]) in ids else ""
+                shown.append("%s → %s%s" % (entry["source"], entry["target"], mark))
+            lines.append("术语（必须照用；标〔首现〕的在译名后括注原文一次）：" + "；".join(shown))
+    order = [s["id"] for s in segments]
+    position = order.index(todo[0]["id"]) if todo else 0
+    previous = None
+    for index in range(position - 1, -1, -1):
+        candidate = segments[index]
+        if candidate["kind"] in ("paragraph", "heading", "title", "caption"):
+            previous = candidate
+            break
+    if previous is not None and previous["id"] not in batch["ids"]:
+        tail = (previous.get("sentences") or [previous["text"]])[-1]
+        lines.append("上文衔接（仅供理解，勿译）：[%s] %s" % (previous["id"], shorten(tail, 220)))
+    lines.append("")
+    for item in todo:
+        meta = [assemble.KIND_LABEL.get(item["kind"], item["kind"])]
+        if item.get("page"):
+            meta.append("p.%s" % item["page"])
+        if item.get("section") and item["kind"] not in ("heading", "title"):
+            meta.append("§" + shorten(item["section"], 40))
+        hints = []
+        if "continues_after_formula" in item.get("flags", []):
+            hints.append("接上方公式后续写")
+        if "continues_into_formula" in item.get("flags", []):
+            hints.append("句子在下方公式处继续")
+        if item["kind"] == "table":
+            hints.append("表格：逐行翻译文字单元格，数字与单位原样，保持行列顺序与分隔符")
+        header = "@@ %s 〔%s〕" % (item["id"], " ".join(meta))
+        if item.get("protected"):
+            header += " 保留项: " + " · ".join(item["protected"])
+        if hints:
+            header += " 〔%s〕" % "；".join(hints)
+        lines.append(header)
+        lines.append(item["text"])
+        lines.append("")
+    return lines, target
+
+
+def cmd_next(args):
+    state = need_state(args)
+    data = st.load_segments(state["work_dir"])
+    segments = data["segments"]
+    if not segments:
+        out("没有可翻译的原文。请先解决 prepare 报告的问题。")
+        return 2
+    entries, glossary_lines = lock_glossary(state, segments)
+    if not state.get("batches"):
+        plan_batches(state, segments)
+    report, result, canon, contract, extra_problem = refresh(state, data)
+    translations, notes, per_file = st.load_translations(state["work_dir"])
+    metrics = report["metrics"]
+    out("[lt] next：已译 %d/%d 段。%s" % (metrics["segments_translated"], metrics["segments_in_scope"],
+                                     time_advice(state)))
+    for line in glossary_lines:
+        out(line)
+    if not entries:
+        out("! 术语表为空：脚本无法强制术语一致。建议先在 %s 写入术语（每行  原文 => 译名）。" % st.show(glossary_path(state)))
+    if report["unknown_ids"]:
+        out("! 译文文件中有不存在的段号（已忽略）：%s" % "、".join(report["unknown_ids"][:10]))
+    # Feedback on what was written since the last call: errors only, short.
+    done = set(state.get("reported", []))
+    fresh = [r for r in report["results"] if r["state"] == "error" and r["id"] not in done]
+    if fresh:
+        out("刚写入的段落中有 %d 段未通过核验（全部译完后用 check 统一修正即可）：" % len(fresh))
+        for line in verify.fix_list({"results": fresh}, 6):
+            out("  " + line)
+    state["reported"] = sorted(done | {r["id"] for r in report["results"] if r["state"] != "missing"})
+    pending = None
+    for batch in state["batches"]:
+        if any(sid not in translations for sid in batch["ids"]):
+            pending = batch
+            break
+    st.save_state(state)
+    used = st.elapsed(state)
+    if pending is None:
+        out("全部 %d 批已译完。下一步运行：%s" % (len(state["batches"]), st.script_command("check")))
+        return 0
+    if used >= st.HARD_STOP_SECONDS:
+        out("剩余批次不再输出。请立刻运行：%s" % st.script_command("finalize"))
+        return 0
+    lines, target = batch_block(state, segments, pending, entries, translations, len(state["batches"]))
+    out(*lines)
+    out("写完 %s 后运行：%s" % (st.show(target), st.script_command("next")))
+    out("（write 与这条命令可以放在同一轮回复里，先写后跑。拿不准的地方另起一行写 `@@uncertain 段号: 说明`。）")
+    return 0
+
+
+# --- import --------------------------------------------------------------------------------------
+
+def cmd_import(args):
+    """Take in a translation that already exists, so that it can be checked against the source."""
+    state = need_state(args)
+    data = st.load_segments(state["work_dir"])
+    segments = data["segments"]
+    path = os.path.abspath(args.file)
+    if not os.path.isfile(path):
+        candidate = os.path.join(state["input_dir"], args.file)
+        if os.path.isfile(candidate):
+            path = candidate
+        else:
+            out("错误：找不到译文文件 %s" % args.file)
+            return 2
+    try:
+        ir = extract.extract_document(path, deadline=time.time() + 38, cache_dir=state["work_dir"])
+    except extract.ExtractError as exc:
+        out("错误：译文文件无法读取：%s" % exc)
+        return 2
+    with open(path, "rb") as handle:
+        raw = handle.read().decode("utf-8-sig", "replace") if extract.detect_type(path) in ("text", "md") else ""
+    marked, notes, order = st.parse_translation_text(raw) if raw else ({}, {}, [])
+    scope = in_scope(state, segments)
+    target = os.path.join(state["work_dir"], "tr", "batch_00_imported.txt")
+    if marked:
+        lines = ["@@ %s\n%s" % (sid, marked[sid]) for sid in order]
+        how = "译文文件自带段号，按段号导入 %d 段" % len(order)
+        unmatched = []
+    else:
+        pieces, _, _ = segment.build_segments(ir, None)
+        texts = [p["text"] for p in pieces if p["kind"] not in ("reference", "front_matter") and p["text"].strip()]
+        from ltlib import align as aligner
+        result = aligner.align([s["text"] for s in scope], texts)
+        lines = []
+        unmatched = []
+        for bead in result["beads"]:
+            if not bead["src"]:
+                continue
+            joined = "\n".join(texts[j - 1] for j in bead["tgt"])
+            first = scope[bead["src"][0] - 1]["id"]
+            if joined:
+                lines.append("@@ %s\n%s" % (first, joined))
+            else:
+                unmatched.append(first)
+            # When one piece of the translation covers several source paragraphs, it is attached
+            # to the first of them and the others are reported as missing.
+            unmatched.extend(scope[i - 1]["id"] for i in bead["src"][1:])
+        how = "译文 %d 段按顺序与长度对齐到原文 %d 段" % (len(texts), len(scope))
+    st.write_text(target, "\n\n".join(lines) + "\n")
+    st.record(state, "import", "导入已有译文 %s：%s" % (os.path.basename(path), how))
+    st.save_state(state)
+    refresh(state, data)
+    st.save_state(state)
+    out("[lt] import：%s。已写入 %s" % (how, st.show(target)))
+    if unmatched:
+        out("没有找到对应译文的原文段落 %d 段：%s%s" % (len(unmatched), "、".join(unmatched[:20]),
+                                           "…" if len(unmatched) > 20 else ""))
+        out("  对齐可能有偏差，请对照 %s 抽查；需要时直接编辑导入文件中的段号。" % st.show(
+            os.path.join(state["work_dir"], "source.md")))
+    out("下一步：写好术语表（如需核验术语）后运行  %s" % st.script_command("check"))
+    return 0
+
+
+# --- check ---------------------------------------------------------------------------------------
+
+def cmd_check(args):
+    state = need_state(args)
+    data = st.load_segments(state["work_dir"])
+    segments = data["segments"]
+    entries, glossary_lines = lock_glossary(state, segments)
+    state["check_rounds"] = state.get("check_rounds", 0) + 1
+    report, result, canon, contract, extra_problem = refresh(state, data)
+    st.record(state, "check", "第 %d 轮核验：错误 %d 处，待人工确认 %d 处" % (
+        state["check_rounds"], report["metrics"]["errors"], report["metrics"]["warnings"]))
+    st.save_state(state)
+    metrics = report["metrics"]
+    rounds = state["check_rounds"]
+    out("[lt] check 第 %d 轮。%s" % (rounds, time_advice(state)))
+    for line in glossary_lines:
+        out(line)
+    out(canon["verification_text"])
+    missing = [r["id"] for r in report["results"] if r["state"] == "missing"]
+    used = st.elapsed(state)
+    if missing:
+        out("未译段落 %d 段：%s%s" % (len(missing), "、".join(missing[:20]), "…" if len(missing) > 20 else ""))
+        if used < st.SOFT_STOP_SECONDS:
+            out("  继续翻译请运行：%s" % st.script_command("next"))
+    errors = verify.fix_list(report, args.limit)
+    fix = st.show(os.path.join(state["work_dir"], "tr", "fix_%02d.txt" % rounds))
+    can_fix = rounds <= 2 and used < st.HARD_STOP_SECONDS
+    # Warnings are listed once, in the first round, and only while there is time to act on them.
+    review = verify.review_list(report, len(report["results"]), ranked=True) \
+        if rounds == 1 and used < st.SOFT_STOP_SECONDS else []
+    if errors and can_fix:
+        out("需要修正的段落（%d 段）：" % sum(1 for r in report["results"] if r["state"] in ("error", "missing")))
+        for line in errors:
+            out("  " + line)
+        out("修正方法：把这些段落改正后的【整段译文】写入 %s（格式同批次文件：`@@ 段号` 后跟译文）。" % fix)
+        out("  对照原文可查看 %s。若某条提示是误报，写一行 `@@ack 段号: 理由` 即可保留原译。" % st.show(
+            os.path.join(state["work_dir"], "source.md")))
+    elif errors:
+        out("仍有 %d 处错误未解决，将如实写入结果（status=部分完成）。" % metrics["errors"])
+    if review:
+        shown = review[:WARN_LIST_LIMIT]
+        out("待人工确认的提示（%d 段%s）。它们不算错误，但常对应真实的误译，请逐条对照原文核对：" % (
+            len(review), "，列出最要紧的 %d 段" % len(shown) if len(review) > len(shown) else ""))
+        for item in shown:
+            out("  %s: %s" % (item["id"], "；".join(item["items"])))
+        out("  确有问题的：把改正后的【整段译文】写入 %s。没有问题的不必处理，也不必写 @@ack。" % fix)
+    if errors and can_fix:
+        out("然后运行：%s（最多再核验一轮，之后直接 finalize）" % st.script_command("check"))
+    elif review:
+        out("下一步：写了修正稿就再运行一次 %s；没有要改的就运行 %s" % (
+            st.script_command("check"), st.script_command("finalize")))
+    else:
+        out("下一步运行：%s" % st.script_command("finalize"))
+    return 0
+
+
+# --- finalize ------------------------------------------------------------------------------------
+
+def cmd_finalize(args):
+    state = need_state(args)
+    data = st.load_segments(state["work_dir"])
+    segments = data["segments"]
+    if segments:
+        lock_glossary(state, segments)
+    if getattr(args, "refuse", None):
+        state["refused"] = args.refuse
+    st.record(state, "finalize", "组装最终结果")
+    report, result, canon, contract, extra_problem = refresh(state, data, final=True)
+    st.save_state(state)
+    status = canon["status"]
+    out("[lt] finalize 完成。%s" % time_advice(state))
+    out(canon["verification_text"])
+    out("输出文件：")
+    for name, note in (("result.json", "结构化结果（含 case_id 与全部契约字段）"),
+                       ("bilingual.md", "段落级双语对照，含译法依据与核验提示"),
+                       ("glossary.tsv", "锁定术语表与一致性统计"),
+                       ("sentence_alignment.tsv", "句级对齐表"),
+                       ("verification_report.md", "核验报告与人工确认清单")):
+        out("  %s — %s" % (st.show(os.path.join(state["output_dir"], name)), note))
+    if contract:
+        unfilled = [item["field"] for item in contract if item["filled_by"] == "nobody"]
+        unfilled += [member for item in contract for member in item.get("missing", [])]
+        out("契约字段：%s" % "；".join("%s←%s" % (item["field"], item["provider"] or "未填") for item in contract))
+        if unfilled:
+            out("★ 这些契约字段脚本无法自动填写：%s。请把它们写进 %s/extra_fields.json（一个 JSON 对象，键为字段名；"
+                "对象字段的成员写成 \"字段.成员\"），再运行一次 finalize。" % ("、".join(unfilled), st.show(state["work_dir"])))
+    if extra_problem:
+        out("! " + extra_problem)
+    if canon.get("added_by_agent"):
+        out("extra_fields.json 中契约之外的字段已写入结果：%s" % "、".join(canon["added_by_agent"]))
+    if canon.get("ignored_agent_keys"):
+        out("! extra_fields.json 中这些键未被采用：%s（case_id、skill_output 和运行记录由脚本如实生成，不接受覆盖）。"
+            % "、".join(canon["ignored_agent_keys"]))
+    if status["limits"]:
+        out("已如实记录的限制：")
+        for limit in status["limits"][:6]:
+            out("  - " + limit)
+    if status["handover"]:
+        out("人工接管位置：" + status["handover"])
+    # Both agents of the trials re-read result.json and the scripts after finalize, which cost a third
+    # of their requests. The result needs no second look, and a late note has one place to go.
+    out("%sresult.json 已由脚本生成并校验（JSON 合法、case_id 与契约字段齐全），不必再读取或复核。"
+        % ("补齐上面的 ★ 字段并再次 finalize 之后，" if contract and unfilled else ""))
+    out("还想补充译注或存疑说明：把 `@@uncertain 段号: 说明` 逐行写入 %s，再运行一次 finalize 即可。"
+        % st.show(os.path.join(state["work_dir"], "tr", "notes.txt")))
+    out("最后请在回复中用两三句话说明：状态（%s）、产物路径、需要人工确认的要点。不要改动 result.json 中脚本生成的字段。"
+        % status["label"])
+    return 0
+
+
+# --- status --------------------------------------------------------------------------------------
+
+def cmd_status(args):
+    state = need_state(args)
+    data = st.load_segments(state["work_dir"])
+    segments = data["segments"]
+    report, result, canon, contract, extra_problem = refresh(state, data)
+    st.save_state(state)
+    metrics = report["metrics"]
+    out("[lt] status。%s" % time_advice(state))
+    out("案例 %s；原文 %s；%s → %s；范围：%s" % (
+        state["case"]["id"], state.get("source", {}).get("name"), state.get("source_lang"), state["target_lang"],
+        state.get("scope", {}).get("text")))
+    out(canon["verification_text"])
+    translations, _, _ = st.load_translations(state["work_dir"])
+    pending = [b["n"] for b in state.get("batches", []) if any(sid not in translations for sid in b["ids"])]
+    if not segments:
+        out("下一步：%s" % st.script_command("prepare --source <原文路径>"))
+    elif not state.get("glossary_locked"):
+        out("下一步：写术语表 %s，然后运行 %s" % (st.show(glossary_path(state)), st.script_command("next")))
+    elif pending:
+        out("未完成批次：%s。下一步：%s" % (",".join(str(n) for n in pending), st.script_command("next")))
+    elif metrics["errors"] and state.get("check_rounds", 0) < 2:
+        out("下一步：%s" % st.script_command("check"))
+    else:
+        out("下一步：%s" % st.script_command("finalize"))
+    return 0
+
+
+# --- command line --------------------------------------------------------------------------------
+
+def build_parser():
+    parser = argparse.ArgumentParser(prog="lt.py", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--version", action="version", version="lt " + __version__)
+    sub = parser.add_subparsers(dest="command")
+
+    def common(p):
+        p.add_argument("--input", help="folder with case.json, task.md and the material (default /input)")
+        p.add_argument("--work", help="work folder (default /app/work)")
+        p.add_argument("--output", help="output folder (default /app/output)")
+
+    p = sub.add_parser("prepare", help="read the case and the material, number the paragraphs")
+    common(p)
+    p.add_argument("--source", help="the file to translate, when the automatic choice is wrong")
+    p.add_argument("--target", choices=("zh", "en"), help="target language, when the task does not say")
+    p.add_argument("--read-pages", help="read only these pages of a PDF, for example 1-12")
+    p.add_argument("--ocr", action="store_true", help="force OCR even when the PDF has a text layer")
+    p.add_argument("--no-ocr", action="store_true", help="never run OCR")
+    p.add_argument("--batch-chars", type=int, help="source characters per batch (default %d)" % DEFAULT_BATCH_CHARS)
+    p.add_argument("--candidates", type=int, default=40, help="number of term candidates (default 40)")
+    p.add_argument("--reset", action="store_true", help="write the glossary template again")
+    p.set_defaults(func=cmd_prepare)
+
+    p = sub.add_parser("scope", help="limit what is translated")
+    common(p)
+    p.add_argument("--all", action="store_true", help="every translatable paragraph")
+    p.add_argument("--pages", help="pages of the source, for example 2-4,7")
+    p.add_argument("--ids", help="paragraph IDs, for example P010-P040,P052")
+    p.add_argument("--sections", help="headings or their numbers, separated by ';', for example \"Title;Abstract;2\"; "
+                                      "Title takes the title of the paper alone")
+    p.add_argument("--first", type=int, help="only the first N paragraphs of the selection")
+    p.add_argument("--include", help="IDs to add, also paragraphs that are kept as source by default")
+    p.add_argument("--exclude", help="IDs to leave out")
+    p.add_argument("--add-kinds", help="translate these kinds too: table, reference, front_matter, figure_text")
+    p.add_argument("--drop-kinds", help="do not translate these kinds, for example caption,footnote")
+    p.add_argument("--batch-chars", type=int, help="source characters per batch")
+    p.set_defaults(func=cmd_scope)
+
+    for name, func, text in (("next", cmd_next, "lock the glossary and print the next batch"),
+                             ("status", cmd_status, "where the run stands")):
+        p = sub.add_parser(name, help=text)
+        common(p)
+        p.set_defaults(func=func)
+    p = sub.add_parser("finalize", help="write result.json and the reports")
+    common(p)
+    p.add_argument("--refuse", metavar="REASON",
+                   help="record that the task was declined, with the reason; the status becomes refused")
+    p.set_defaults(func=cmd_finalize)
+    p = sub.add_parser("import", help="take in an existing translation so that it can be checked")
+    common(p)
+    p.add_argument("--file", required=True, help="the existing translation: text, Markdown, DOCX or PDF")
+    p.set_defaults(func=cmd_import)
+    p = sub.add_parser("check", help="check all translations and list what to redo")
+    common(p)
+    p.add_argument("--limit", type=int, default=30, help="paragraphs to list (default 30)")
+    p.set_defaults(func=cmd_check)
+    return parser
+
+
+def main(argv=None):
+    configure_output()
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not getattr(args, "func", None):
+        parser.print_help()
+        return 2
+    try:
+        return args.func(args) or 0
+    except SystemExit:
+        raise
+    except Exception as exc:  # noqa: BLE001 - the agent must get a usable message, never a bare traceback
+        import traceback
+        out("[lt] 内部错误：%s: %s" % (type(exc).__name__, exc))
+        out(traceback.format_exc().strip().splitlines()[-3] if traceback.format_exc() else "")
+        out("已有的部分结果仍保存在输出目录。可重试该命令；若仍失败，请在结果中如实说明并人工完成剩余步骤。")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,8 @@
+{
+ "title": "MINE paper: title, abstract, sections 1 and 2",
+ "title_zh": "MINE 论文：标题、摘要、第 1 节和第 2 节",
+ "paper": "samples/arxiv-2611.34188v1.pdf",
+ "materials": ["case.json", "task.md", "glossary.tsv"],
+ "measure_scope": ["--ids", "P001-P024"],
+ "note": "The measured range is what task.md asks for. The IDs are those lt.py 1.0.0 gives this PDF with PyMuPDF 1.27: 21 paragraphs to translate, 9351 characters."
+}

@@ -1,0 +1,18 @@
+{
+ "case_id": "demo-translation-example",
+ "note": "演示用案例，由本 Skill 作者编写，不是任何正式测试案例。",
+ "materials": {
+  "paper": "source.md",
+  "glossary": "glossary.tsv"
+ },
+ "output_contract": {
+  "translation": "string: 目标语言全文译文",
+  "bilingual_alignment": "array: 段落级双语对照，含段号与原文定位",
+  "glossary": "array: 术语表",
+  "verification": "object: 核验结果与人工确认清单",
+  "status": "string",
+  "sources": "array",
+  "uncertainty": "array",
+  "change_records": "array"
+ }
+}

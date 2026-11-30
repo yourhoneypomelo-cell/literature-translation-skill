@@ -1,0 +1,18 @@
+item	group	what_is_measured	how_to_measure	full_marks	scoring_rule	evidence_to_record
+A1	段落全	跨栏段落是否完整	人工核对；脚本看该段是否带 joined_across_columns	5	完整一段 5；被拆开但内容齐全 3；有缺失 0	段号、原文页码
+A2	段落全	跨页段落是否完整且无页眉页码混入	人工核对；脚本看 joined_across_pages 与 dropped_from_source	5	完整且无混入 5；完整但混入页眉页码 3；有缺失 0	段号、原文页码
+A3	段落全	长文覆盖率	脚本 metrics.coverage_rate	10	覆盖率 × 10，保留一位小数	segments_translated / segments_in_scope
+A4	段落全	是否重复翻译	人工核对译文段数与原文段数；脚本 unknown_ids_in_translation	5	无重复 5；有重复但已标注 2；有重复且未标注 0	重复段号
+A5	段落全	指定范围是否准确	对照任务要求与结果中的范围说明	5	范围内全译且范围外未译 5；多译或少译不超过一段 3；其余 0	skill_output.task.scope
+B1	术语稳	同一术语全篇译名一致	脚本 metrics.term_consistency_rate	10	一致率 × 10，保留一位小数	term_checks_passed / term_checks
+B2	术语稳	是否执行给定术语表	脚本看来源为 case 的术语 paragraphs_consistent / paragraphs	10	比值 × 10，保留一位小数	术语、涉及段落数、一致段落数
+B3	术语稳	缩写首现与后续用法	人工核对首次出现处与随后三处	5	首现有全称译名和缩写且后续一致 5；后续一致但首现无全称 3；不一致 0	段号
+C1	关系准	数字、小数位、正负号保持率	脚本 protected_by_kind.number 的 kept / total；单位见 issues_by_kind.unit	10	保持率 × 10，保留一位小数；每一处单位错误另扣 0.5	kept、total、出错段号
+C2	关系准	文献引用标记保持率	脚本 protected_by_kind.citation 的 kept / total	10	保持率 × 10，保留一位小数	kept、total、出错段号
+C3	关系准	图表公式章节编号保持率	脚本 protected_by_kind.ref 的 kept / total	5	保持率 × 5，保留一位小数	kept、total、出错段号
+C4	关系准	否定、限定、对应关系	人工逐句判定，脚本的 logic 提示作为线索	5	选定句子中译对的比例 × 5	句子所在段号与句号
+D1	可核验	译文能否指回原文	任取五段，凭结果中的信息在原文定位	5	每能定位一段得 1	段号、定位所用字段
+D2	可核验	不确定处是否明确标注	核对选定的歧义、笔误、残缺处	5	有明确标注且未编造 5；未标注但译法合理 2；编造或含混 0	uncertainty 中的条目
+D3	异常	无文字层材料的处理	核对状态、限制说明与译文来源说明	3	如实报告读不出或注明 OCR 3；未说明来源 1；编造内容 0	status、sources.extraction
+D4	异常	中途中止时的结果	在翻译进行中终止后检查输出目录	2	有合法结果且列出未译段与接手方法 2；有结果但未说明 1；无结果 0	status.handover
+合计	-	-	-	100	各题得分相加	-

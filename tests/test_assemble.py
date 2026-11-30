@@ -1,0 +1,667 @@
+"""Contract-driven assembly of result.json and the run from prepare to finalize.
+
+Covers AC3 and AC8 of docs/specs/translation-skill/requirements.md.
+"""
+import json
+import os
+import unittest
+
+from tests import helpers
+from tests.helpers import make_case, read_json, run_lt, translate_sample, translation_file, write
+
+from ltlib import assemble  # noqa: E402
+from ltlib import case as caselib  # noqa: E402
+
+HONESTY_FIELDS = ("status", "sources", "uncertainty", "change_records")
+
+
+def canon_stub(state="success"):
+    pairs = [{"id": "P001", "kind": "paragraph", "state": "translated", "source": "A.", "translation": "甲。",
+              "location": "p.1", "page": 1,
+              "basis": {"terms": [{"source": "band gap", "target": "带隙", "origin": "agent", "state": "ok"}],
+                        "translator_notes": ["it 指催化剂"]},
+              "sentences": {"source": ["A."], "target": ["甲。"], "alignment": [[[1], [1]]], "confidence": "high"}}]
+    glossary = [{"source": "band gap", "target": "带隙", "origin": "agent", "note": "", "avoid": [],
+                 "source_occurrences": 2, "paragraphs": 1, "paragraphs_consistent": 1, "backfilled": 0,
+                 "first_paragraph": "P001"}]
+    evidence = [{"id": "P001", "file": "paper.pdf", "page": 1, "location": "p.1", "kind": "paragraph",
+                 "state": "translated", "excerpt": "A."}]
+    return {
+        "case_id": "c1", "status": {"state": state, "label": assemble.STATE_LABEL[state], "reason": "r",
+                                    "limits": [], "handover": ""},
+        "pairs": pairs, "bilingual_text": "# 双语对照", "translation": "甲。",
+        "glossary": glossary, "glossary_text": "source\ttarget\n",
+        "verification": {"metrics": {}}, "verification_text": "ok", "uncertainty": [], "uncertainty_text": "",
+        "sources": [{"file": "paper.pdf"}], "change_records": [], "limits": [], "metrics": {"errors": 0},
+        "formulas": [], "citations": [], "references": [], "captions": [],
+        "languages": {"source": "en", "target": "zh"}, "title": None, "artifacts": [], "elapsed": 10,
+        "method": "m", "notes": "n",
+        "evidence": evidence, "evidence_text": "P001 | paper.pdf | p.1 | A.",
+        "main_result": {"translation": "甲。", "bilingual_paragraphs": pairs, "glossary": glossary,
+                        "verification_summary": "ok"},
+    }
+
+
+class ContractMapping(unittest.TestCase):
+    def fill(self, contract, extra=None, state="success"):
+        fields = caselib.parse_contract(contract)
+        values, report = assemble.fill_contract(fields, canon_stub(state), extra or {})
+        return dict(values), {item["field"]: item for item in report}
+
+    def test_field_names_go_to_the_product_they_name(self):
+        expected = {
+            "case_id": "case_id", "input_id": "case_id", "id": "case_id",
+            "translation": "translation", "translated_text": "translation", "全文译文": "translation",
+            "bilingual_pairs": "pairs", "aligned_paragraphs": "pairs", "sentence_alignment": "pairs", "段落对照": "pairs",
+            "glossary": "glossary", "term_table": "glossary", "term_pairs": "glossary", "术语对照表": "glossary",
+            "verification": "verification", "self_check": "verification", "translation_quality": "verification",
+            "alignment_check": "verification", "自检清单": "verification",
+            "uncertainty": "uncertainty", "needs_human_review": "uncertainty", "translation_uncertainty": "uncertainty",
+            "warnings": "uncertainty", "待确认": "uncertainty",
+            "evidence": "evidence", "source_locations": "evidence", "证据定位": "evidence",
+            "sources": "sources", "provenance": "sources", "来源": "sources",
+            "change_records": "change_records", "revision_history": "change_records", "修改记录": "change_records",
+            "limitations": "limits", "known_issues": "limits",
+            "status": "status", "run_status": "status", "translation_status": "status", "运行状态": "status",
+            "status_reason": "status_reason", "failure_reason": "status_reason", "原因": "status_reason",
+            "metrics": "metrics", "coverage_rate": "metrics", "term_consistency_rate": "metrics",
+            "untranslated": "untranslated", "untranslated_segments": "untranslated", "未译段落": "untranslated",
+            "translator_notes": "translator_notes", "译注": "translator_notes", "notes": "notes",
+            "verification_summary": "verification_summary", "run_summary": "notes",
+            "target_language": "languages", "formulas": "formulas", "citation_markers": "citations",
+            "references": "references", "captions": "captions", "output_files": "artifacts",
+            "result": "main_result", "final_answer": "main_result", "主要结果": "main_result",
+            # Written by the agent: the script holds no summary, conclusion, score or count of the paper.
+            "summary": None, "answer_summary": None, "translation_summary": None, "译文摘要": None, "abstract": None,
+            "conclusion": None, "key_findings": None, "recommendation": None, "score": None, "rating": None,
+            "paragraph_count": None, "abstract_in_one_sentence": None, "reviewer": None, "keywords": None,
+        }
+        found = {name: assemble.provider_for(name) for name in expected}
+        self.assertEqual(found, expected)
+
+    def test_generic_main_result_names_get_the_translation_deliverable(self):
+        names = ["result", "results", "answer", "main_result", "final_output", "output", "deliverable", "结果",
+                 "主要结果", "输出"]
+        values, report = self.fill(names)
+        for name in names:
+            self.assertEqual(report[name]["provider"], "main_result", name)
+            self.assertEqual(values[name]["translation"], "甲。", name)
+            self.assertEqual(values[name]["bilingual_paragraphs"][0]["id"], "P001", name)
+            self.assertEqual(values[name]["glossary"][0]["target"], "带隙", name)
+
+    def test_generic_main_result_takes_the_type_the_contract_asks_for(self):
+        values, _ = self.fill({"result": "string", "answer": "array", "output": "object"})
+        self.assertTrue(values["result"].startswith("# 双语对照"))
+        self.assertEqual(values["answer"][0]["translation"], "甲。")
+        self.assertIn("bilingual_paragraphs", values["output"])
+
+    def test_fields_only_a_model_can_write_are_left_to_the_agent(self):
+        names = ["summary", "answer_summary", "key_findings", "abstract_in_one_sentence", "recommendation"]
+        values, report = self.fill(names)
+        for name in names:
+            self.assertEqual(report[name]["filled_by"], "nobody", name)
+            self.assertEqual(values[name]["status"], "not_provided", name)
+
+    def test_evidence_fields_get_paragraph_locations_and_sources_the_files(self):
+        values, report = self.fill(["evidence", "source_locations", "证据定位", "sources", "来源"])
+        for name in ("evidence", "source_locations", "证据定位"):
+            self.assertEqual(report[name]["provider"], "evidence", name)
+            self.assertEqual(values[name][0], {"id": "P001", "file": "paper.pdf", "page": 1, "location": "p.1",
+                                               "kind": "paragraph", "state": "translated", "excerpt": "A."})
+        for name in ("sources", "来源"):
+            self.assertEqual(report[name]["provider"], "sources", name)
+            self.assertEqual(values[name], [{"file": "paper.pdf"}])
+        as_object, _ = self.fill({"evidence": "object", "locations": "string"})
+        self.assertEqual(as_object["evidence"]["files"], [{"file": "paper.pdf"}])
+        self.assertEqual(as_object["evidence"]["paragraphs"][0]["id"], "P001")
+        self.assertEqual(as_object["locations"], "P001 | paper.pdf | p.1 | A.")
+
+    def test_status_uses_the_words_the_contract_lists(self):
+        listed = {"status": {"type": "string", "enum": ["completed", "partial", "unable_to_judge", "refused"]}}
+        self.assertEqual(self.fill(listed)[0]["status"], "completed")
+        self.assertEqual(self.fill(listed, state="partial")[0]["status"], "partial")
+        self.assertEqual(self.fill(listed, state="cannot_judge")[0]["status"], "unable_to_judge")
+        self.assertEqual(self.fill(listed, state="refused")[0]["status"], "refused")
+        described = {"run_status": "string: 成功/部分完成/无法判断/拒答，并给出原因"}
+        self.assertEqual(self.fill(described)[0]["run_status"], "成功")
+        self.assertEqual(self.fill(described, state="partial")[0]["run_status"], "部分完成")
+        self.assertEqual(self.fill(described, state="cannot_judge")[0]["run_status"], "无法判断")
+        self.assertEqual(self.fill(described, state="refused")[0]["run_status"], "拒答")
+        untyped = {"status": {"enum": ["success", "partial", "failed"]}}
+        self.assertEqual(self.fill(untyped, state="partial")[0]["status"], "partial")
+
+    def test_status_keeps_its_own_word_when_the_contract_has_none_for_it(self):
+        listed = {"status": {"type": "string", "enum": ["success", "failed"]}}
+        self.assertEqual(self.fill(listed, state="cannot_judge")[0]["status"], "cannot_judge")
+        self.assertEqual(self.fill({"status": "string"}, state="partial")[0]["status"], "partial")
+        self.assertEqual(self.fill({"status": "string: the run status and its reason"})[0]["status"], "success")
+
+    def test_array_items_carry_the_keys_the_contract_names(self):
+        contract = {"paragraphs": [{"para_id": "", "source_text": "", "target_text": "", "source_page": 0,
+                                    "translation_note": "", "confidence": "", "reviewer": ""}]}
+        item = self.fill(contract)[0]["paragraphs"][0]
+        self.assertEqual((item["para_id"], item["source_text"], item["target_text"], item["source_page"]),
+                         ("P001", "A.", "甲。", 1))
+        self.assertIn("it 指催化剂", item["translation_note"])
+        self.assertEqual(item["confidence"], "high")
+        self.assertIsNone(item["reviewer"])
+        # No text is written twice: our own key goes when a key of the contract holds its content.
+        for moved in ("id", "source", "translation", "page"):
+            self.assertNotIn(moved, item)
+        self.assertEqual(list(item)[:7], ["para_id", "source_text", "target_text", "source_page", "translation_note",
+                                          "confidence", "reviewer"])
+        self.assertEqual((item["kind"], item["location"], item["state"]), ("paragraph", "p.1", "translated"))
+        self.assertEqual(item["sentences"]["alignment"], [[[1], [1]]])
+
+    def test_item_keys_given_in_a_json_schema_or_in_a_description(self):
+        schema = {"type": "object", "properties": {"pairs": {"type": "array", "items": {
+            "type": "object", "properties": {"index": {"type": "string"}, "en": {"type": "string"},
+                                             "zh": {"type": "string"}, "location": {"type": "string"}}}}}}
+        item = self.fill(schema)[0]["pairs"][0]
+        self.assertEqual((item["index"], item["en"], item["zh"], item["location"]), ("P001", "A.", "甲。", "p.1"))
+        described = {"bilingual": "list of {id, src, tgt, page}"}
+        item = self.fill(described)[0]["bilingual"][0]
+        self.assertEqual((item["src"], item["tgt"], item["page"]), ("A.", "甲。", 1))
+
+    def test_glossary_items_carry_the_keys_the_contract_names(self):
+        item = self.fill({"glossary": [{"term": "", "zh": "", "count": 0, "owner": ""}]})[0]["glossary"][0]
+        self.assertEqual((item["term"], item["zh"], item["count"]), ("band gap", "带隙", 2))
+        self.assertIsNone(item["owner"])
+        item = self.fill({"terms": [{"source_term": "", "target_term": "", "basis": ""}]})[0]["terms"][0]
+        self.assertEqual((item["source_term"], item["target_term"]), ("band gap", "带隙"))
+
+    def test_object_field_without_a_known_name_is_filled_child_by_child(self):
+        contract = {"paper_package": {"translated_text": "string", "term_table": "array",
+                                      "reviewer_summary": "string"}}
+        values, report = self.fill(contract)
+        package = values["paper_package"]
+        self.assertEqual(package["translated_text"], "甲。")
+        self.assertEqual(package["term_table"][0]["target"], "带隙")
+        self.assertIsNone(package["reviewer_summary"])
+        self.assertEqual(report["paper_package"]["filled_by"], "skill")
+        self.assertEqual(report["paper_package"]["missing"], ["paper_package.reviewer_summary"])
+        values, report = self.fill(contract, {"paper_package.reviewer_summary": "术语一致。"})
+        self.assertEqual(values["paper_package"]["reviewer_summary"], "术语一致。")
+        self.assertEqual(report["paper_package"]["missing"], [])
+
+    def test_object_field_whose_children_are_all_unknown_is_left_to_the_agent(self):
+        values, report = self.fill({"review_panel": {"chair": "string", "verdict": "string"}})
+        self.assertEqual(report["review_panel"]["filled_by"], "nobody")
+        self.assertEqual(values["review_panel"]["status"], "not_provided")
+
+    def test_object_field_with_a_known_name_keeps_its_content_and_adds_the_named_children(self):
+        values, report = self.fill({"result": {"translated_text": "string", "term_table": "array",
+                                               "layout": "string"}})
+        result = values["result"]
+        self.assertEqual(result["translated_text"], "甲。")
+        self.assertEqual(result["term_table"][0]["source"], "band gap")
+        self.assertIsNone(result["layout"])
+        self.assertEqual(report["result"]["filled_by"], "skill")
+        self.assertEqual(report["result"]["missing"], ["result.layout"])
+        # What the named members do not carry is added; what they carry is not written a second time.
+        self.assertEqual(result["bilingual_paragraphs"][0]["id"], "P001")
+        self.assertEqual(result["verification_summary"], "ok")
+        self.assertNotIn("translation", result)
+        self.assertNotIn("glossary", result)
+        self.assertEqual(list(result)[:3], ["translated_text", "term_table", "layout"])
+
+    def test_members_named_like_ours_take_the_shape_the_contract_gives_them(self):
+        contract = {"answer": {"paragraphs": [{"para_id": "", "source_text": "", "target_text": ""}],
+                               "glossary": [{"term": "", "translation": ""}], "summary": "string"}}
+        values, report = self.fill(contract)
+        answer = values["answer"]
+        self.assertEqual(answer["paragraphs"][0]["target_text"], "甲。")
+        self.assertEqual((answer["glossary"][0]["term"], answer["glossary"][0]["translation"]), ("band gap", "带隙"))
+        self.assertNotIn("source", answer["glossary"][0])
+        self.assertIsNone(answer["summary"])
+        self.assertEqual(report["answer"]["missing"], ["answer.summary"])
+        self.assertNotIn("bilingual_paragraphs", answer)
+        self.assertEqual(answer["translation"], "甲。")
+
+    def test_fields_are_filled_by_meaning_of_their_names(self):
+        values, report = self.fill(["translated_text", "aligned_pairs", "term_table", "self_check",
+                                    "needs_human_review", "evidence", "revision_history", "run_status"])
+        self.assertEqual(values["translated_text"], "甲。")
+        self.assertEqual(values["aligned_pairs"][0]["id"], "P001")
+        self.assertEqual(values["term_table"][0]["target"], "带隙")
+        self.assertIn("metrics", values["self_check"])
+        self.assertEqual(values["needs_human_review"], [])
+        self.assertEqual(values["evidence"][0]["file"], "paper.pdf")
+        self.assertEqual(values["revision_history"], [])
+        self.assertEqual(values["run_status"]["state"], "success")
+        self.assertTrue(all(item["filled_by"] == "skill" for item in report.values()))
+
+    def test_chinese_field_names_and_descriptions(self):
+        values, _ = self.fill({"译文": "string", "术语表": "array", "结果": "段落级双语对照 aligned pairs"})
+        self.assertEqual(values["译文"], "甲。")
+        self.assertEqual(values["术语表"][0]["source"], "band gap")
+        self.assertEqual(values["结果"][0]["id"], "P001")
+
+    def test_value_takes_the_type_the_contract_asks_for(self):
+        values, _ = self.fill({"translation": "array", "status": "string", "glossary": "object",
+                               "bilingual": "string"})
+        self.assertIsInstance(values["translation"], list)
+        self.assertEqual(values["status"], "success")
+        self.assertEqual(values["glossary"], {"band gap": "带隙"})
+        self.assertTrue(values["bilingual"].startswith("# 双语对照"))
+
+    def test_unknown_field_is_kept_and_reported(self):
+        values, report = self.fill(["translation", "answer_summary"])
+        self.assertEqual(values["answer_summary"]["status"], "not_provided")
+        self.assertEqual(report["answer_summary"]["filled_by"], "nobody")
+
+    def test_agent_supplied_field_wins(self):
+        values, report = self.fill(["translation", "answer_summary"], {"answer_summary": "本文提出……"})
+        self.assertEqual(values["answer_summary"], "本文提出……")
+        self.assertEqual(report["answer_summary"]["filled_by"], "agent")
+
+
+class Status(unittest.TestCase):
+    def decide(self, **kwargs):
+        metrics = {"segments_in_scope": 10, "segments_translated": 10, "errors": 0, "warnings": 0}
+        metrics.update(kwargs.pop("metrics", {}))
+        context = {"metrics": metrics, "segments_total": 12, "limits": []}
+        context.update(kwargs)
+        return assemble.decide_status(context)
+
+    def test_success(self):
+        status = self.decide()
+        self.assertEqual((status["state"], status["label"]), ("success", "成功"))
+
+    def test_untranslated_paragraphs_make_it_partial(self):
+        status = self.decide(metrics={"segments_translated": 7}, handover="未译段落：P008")
+        self.assertEqual(status["state"], "partial")
+        self.assertIn("7", status["reason"])
+        self.assertIn("P008", status["handover"])
+
+    def test_unresolved_errors_make_it_partial(self):
+        self.assertEqual(self.decide(metrics={"errors": 2})["state"], "partial")
+
+    def test_unreadable_material_makes_it_partial(self):
+        status = self.decide(limits=[{"text": "第 3 页没有文字层", "blocking": True}])
+        self.assertEqual(status["state"], "partial")
+        self.assertEqual(status["limits"], ["第 3 页没有文字层"])
+
+    def test_no_source_text_is_cannot_judge(self):
+        status = self.decide(segments_total=0, no_text_reason="原文无法读取")
+        self.assertEqual((status["state"], status["reason"]), ("cannot_judge", "原文无法读取"))
+
+
+class NotesOnly(unittest.TestCase):
+    """Files that hold notes and no paragraph: an acknowledged false alarm in a fix file, notes in notes.txt.
+
+    Both agents of the trials on 2026-11-30 wrote such files. The fix file was then recorded as
+    "rewrote the translation of" with an empty list, and the agents read the scripts to find out
+    where a note may go.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.input_dir, cls.work_dir, cls.output_dir = make_case("assemble-notes")
+
+        def step(*args):
+            return run_lt(list(args), cls.input_dir, cls.work_dir, cls.output_dir)
+
+        step("prepare")
+        segments = read_json(os.path.join(cls.work_dir, "segments.json"))["segments"]
+        translations = translate_sample(segments)
+        ids = list(translations)
+        cls.acked, cls.noted = ids[1], ids[2]
+        write(os.path.join(cls.work_dir, "tr", "batch_01.txt"), translation_file(translations))
+        step("check")
+        write(os.path.join(cls.work_dir, "tr", "fix_01.txt"), "@@ack %s: 该提示是误报，原译无误\n" % cls.acked)
+        write(os.path.join(cls.work_dir, "tr", "notes.txt"), "@@uncertain %s: 此处有两种读法，按上下文取其一\n" % cls.noted)
+        cls.finalize = step("finalize")
+        cls.result = read_json(os.path.join(cls.output_dir, "result.json"))
+
+    def test_a_fix_file_with_only_a_note_is_recorded_as_a_note(self):
+        revisions = [r for r in self.result["change_records"] if r["action"] == "revision"]
+        self.assertEqual(len(revisions), 1)
+        self.assertIn("fix_01.txt", revisions[0]["detail"])
+        self.assertIn(self.acked, revisions[0]["detail"])
+        self.assertNotIn("重写了", revisions[0]["detail"])
+        self.assertIsInstance(revisions[0]["elapsed_s"], int)
+
+    def test_a_notes_file_reaches_the_uncertainty_list(self):
+        self.assertEqual(self.finalize[0], 0, self.finalize[1])
+        self.assertTrue(any(u["type"] == "translator" and u["id"] == self.noted and "两种读法" in u["text"]
+                            for u in self.result["uncertainty"]))
+        self.assertEqual(self.result["status"], "success")
+
+    def test_finalize_says_where_notes_go_and_that_the_result_needs_no_second_look(self):
+        text = self.finalize[1]
+        self.assertIn("不必再读取", text)
+        self.assertIn("notes.txt", text)
+        self.assertIn("@@uncertain", text)
+
+
+class FullRun(unittest.TestCase):
+    """prepare, next, translate, check and finalize on a Markdown case, driven the way an agent drives it."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.input_dir, cls.work_dir, cls.output_dir = make_case("assemble-run")
+        cls.log = []
+
+        def step(*args):
+            code, text = run_lt(list(args), cls.input_dir, cls.work_dir, cls.output_dir)
+            cls.log.append((args, code, text))
+            return code, text
+
+        cls.step = staticmethod(step)
+        cls.prepare = step("prepare")
+        cls.after_prepare = read_json(os.path.join(cls.output_dir, "result.json"))
+        segments = read_json(os.path.join(cls.work_dir, "segments.json"))["segments"]
+        cls.segments = segments
+        # The agent decides the glossary: it keeps the case entries and adds one term of its own.
+        write(os.path.join(cls.work_dir, "glossary.txt"),
+              "graphene oxide => 氧化石墨烯 | avoid: 石墨烯氧化物\nreverse osmosis => 反渗透\nwater flux => 水通量\n")
+        cls.first_next = step("next")
+        translations = translate_sample(segments)
+        ids = list(translations)
+        half = dict((sid, translations[sid]) for sid in ids[:4])
+        write(os.path.join(cls.work_dir, "tr", "batch_01.txt"), translation_file(half))
+        cls.second_next = step("next")
+        cls.after_half = read_json(os.path.join(cls.output_dir, "result.json"))
+        rest = dict((sid, translations[sid]) for sid in ids[4:])
+        # One defect on purpose: a number is changed. The check must find it.
+        target = next(sid for sid in rest if "3.5 kWh" in rest[sid])
+        rest[target] = rest[target].replace("3.5 kWh", "5.3 kWh")
+        cls.bad_id = target
+        write(os.path.join(cls.work_dir, "tr", "batch_02.txt"), translation_file(rest))
+        cls.check_one = step("check")
+        write(os.path.join(cls.work_dir, "tr", "fix_01.txt"),
+              translation_file({target: translations[target]}) + "@@uncertain %s: “kWh per cubic metre”按原文单位直译\n"
+              % target)
+        write(os.path.join(cls.work_dir, "extra_fields.json"),
+              json.dumps({"answer_summary": "氧化石墨烯膜在 5 bar 下截留 97.3% 的 NaCl（依据 P003）。"},
+                         ensure_ascii=False))
+        cls.check_two = step("check")
+        cls.finalize = step("finalize")
+        cls.result = read_json(os.path.join(cls.output_dir, "result.json"))
+
+    def test_every_command_succeeds(self):
+        for args, code, text in self.log:
+            self.assertEqual(code, 0, "%s failed:\n%s" % (args, text))
+
+    def test_partial_result_exists_right_after_prepare(self):
+        result = self.after_prepare
+        self.assertEqual(result["case_id"], "unit-case-01")
+        for field in helpers.SAMPLE_CASE["output_contract"]:
+            self.assertIn(field, result)
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["verification"]["metrics"]["segments_translated"], 0)
+
+    def test_briefing_tells_which_contract_fields_need_the_agent(self):
+        text = self.prepare[1]
+        self.assertIn("answer_summary", text)
+        self.assertIn("extra_fields.json", text)
+        self.assertIn("案例术语表 2 条", text)
+
+    def test_next_locks_the_glossary_and_prints_a_batch(self):
+        text = self.first_next[1]
+        self.assertIn("术语表已锁定 3 条（案例 2", text)
+        self.assertIn("@@ P001", text)
+        self.assertIn("graphene oxide → 氧化石墨烯", text)
+        self.assertIn("batch_01.txt", text)
+
+    def test_result_is_valid_and_partial_in_the_middle_of_the_run(self):
+        result = self.after_half
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["verification"]["metrics"]["segments_translated"], 4)
+        self.assertIn("未译段落", result["status_detail"]["handover"])
+        states = [p["state"] for p in result["bilingual_alignment"]]
+        self.assertIn("untranslated", states)
+        self.assertIn("【未译", result["translation"])
+
+    def test_remaining_paragraphs_go_to_a_new_file(self):
+        self.assertIn("batch_01_part2.txt", self.second_next[1])
+
+    def test_check_finds_the_changed_number(self):
+        text = self.check_one[1]
+        self.assertIn(self.bad_id + ":", text)
+        self.assertIn("3.5", text)
+        self.assertIn("fix_01.txt", text)
+
+    def test_second_check_is_clean_and_points_to_finalize(self):
+        text = self.check_two[1]
+        self.assertIn("未解决错误 0", text)
+        self.assertIn("finalize", text)
+
+    def test_final_result_has_case_id_every_contract_field_and_honesty_fields(self):
+        result = self.result
+        self.assertEqual(list(result)[0], "case_id")
+        for field in helpers.SAMPLE_CASE["output_contract"]:
+            self.assertIn(field, result)
+            self.assertNotEqual(result[field], {"status": "not_provided"})
+        for field in HONESTY_FIELDS:
+            self.assertIn(field, result)
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(result["status_detail"]["state"], "success")
+        self.assertEqual(result["answer_summary"][:6], "氧化石墨烯膜")
+
+    def test_pairs_point_back_to_the_source(self):
+        pairs = {p["id"]: p for p in self.result["bilingual_alignment"]}
+        abstract = next(p for p in pairs.values() if p["source"].startswith("Graphene oxide (GO)"))
+        self.assertEqual(abstract["state"], "translated")
+        self.assertIn("§", abstract["location"])
+        self.assertEqual(len(abstract["sentences"]["source"]), 3)
+        self.assertEqual(abstract["sentences"]["alignment"], [[[1], [1]], [[2], [2]], [[3], [3]]])
+        self.assertEqual(abstract["basis"]["terms"][0]["target"], "氧化石墨烯")
+        self.assertEqual(abstract["basis"]["protected_tokens"]["kept"], abstract["basis"]["protected_tokens"]["total"])
+        formula = next(p for p in pairs.values() if p["kind"] == "formula")
+        self.assertEqual(formula["state"], "kept_as_source")
+        self.assertEqual(formula["translation"], formula["source"])
+
+    def test_glossary_reports_origin_and_consistency(self):
+        glossary = {g["source"]: g for g in self.result["glossary"]}
+        self.assertEqual(glossary["graphene oxide"]["origin"], "case")
+        self.assertEqual(glossary["water flux"]["origin"], "agent")
+        self.assertEqual(glossary["graphene oxide"]["paragraphs"], glossary["graphene oxide"]["paragraphs_consistent"])
+        self.assertGreaterEqual(glossary["graphene oxide"]["paragraphs"], 3)
+
+    def test_metrics_uncertainty_and_change_records(self):
+        metrics = self.result["verification"]["metrics"]
+        self.assertEqual(metrics["coverage_rate"], 1.0)
+        self.assertEqual(metrics["term_consistency_rate"], 1.0)
+        self.assertEqual(metrics["protected_rate"], 1.0)
+        self.assertEqual(metrics["errors"], 0)
+        self.assertTrue(any(u["type"] == "translator" and u["id"] == self.bad_id
+                            for u in self.result["uncertainty"]))
+        actions = [c["action"] for c in self.result["change_records"]]
+        for action in ("prepare", "glossary_lock", "check", "revision", "finalize"):
+            self.assertIn(action, actions)
+        self.assertEqual(self.result["sources"][0]["file"], "paper.md")
+        self.assertEqual(len(self.result["sources"][0]["sha256"]), 64)
+
+    def test_output_files(self):
+        for name in ("bilingual.md", "glossary.tsv", "sentence_alignment.tsv", "verification_report.md"):
+            path = os.path.join(self.output_dir, name)
+            self.assertTrue(os.path.isfile(path), name)
+            self.assertGreater(os.path.getsize(path), 50, name)
+        with open(os.path.join(self.output_dir, "bilingual.md"), encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertIn("**原文** Graphene oxide (GO)", text)
+        self.assertIn("**译文** 氧化石墨烯", text)
+
+
+class GenericContract(unittest.TestCase):
+    """A contract that names only what the guide lists: the main result, evidence, status and uncertainty."""
+
+    CONTRACT = ["case_id", "result", "evidence", "status", "sources", "uncertainty", "change_records",
+                "reviewer_note"]
+
+    @classmethod
+    def setUpClass(cls):
+        case = {"case_id": "generic-01", "materials": {"paper": "paper.md"}, "output_contract": cls.CONTRACT}
+        cls.input_dir, cls.work_dir, cls.output_dir = make_case("assemble-generic", case=case)
+        dirs = (cls.input_dir, cls.work_dir, cls.output_dir)
+        cls.prepare = run_lt(["prepare"], *dirs)
+        cls.after_prepare = read_json(os.path.join(cls.output_dir, "result.json"))
+        segments = read_json(os.path.join(cls.work_dir, "segments.json"))["segments"]
+        write(os.path.join(cls.work_dir, "glossary.txt"), "graphene oxide => 氧化石墨烯\nreverse osmosis => 反渗透\n")
+        run_lt(["next"], *dirs)
+        write(os.path.join(cls.work_dir, "tr", "batch_01.txt"), translation_file(translate_sample(segments)))
+        run_lt(["check"], *dirs)
+        write(os.path.join(cls.work_dir, "extra_fields.json"), json.dumps(
+            {"reviewer_note": "术语与数字已逐段核对。", "task_answer": "膜的截留率为 97.3%（依据 P003）。",
+             "case_id": "someone-else", "skill_output": "overwritten"}, ensure_ascii=False))
+        cls.finalize = run_lt(["finalize"], *dirs)
+        cls.result = read_json(os.path.join(cls.output_dir, "result.json"))
+
+    def test_every_contract_field_is_there_from_the_first_command_on(self):
+        self.assertEqual(self.prepare[0], 0, self.prepare[1])
+        for field in self.CONTRACT:
+            self.assertIn(field, self.after_prepare)
+            self.assertIn(field, self.result)
+        self.assertIn("result → 脚本自动填充（main_result）", self.prepare[1].replace("  ", " "))
+        self.assertIn("\"reviewer_note\"", self.prepare[1])
+
+    def test_main_result_holds_the_translation_the_pairs_and_the_glossary(self):
+        main = self.result["result"]
+        self.assertIn("氧化石墨烯", main["translation"])
+        states = {pair["state"] for pair in main["bilingual_paragraphs"]}
+        self.assertEqual(states, {"translated", "kept_as_source"})
+        self.assertEqual(main["glossary"][0]["target"], "氧化石墨烯")
+        self.assertIn("段落覆盖", main["verification_summary"])
+        self.assertIsInstance(self.result["skill_output"]["paragraphs"], str)
+
+    def test_evidence_points_each_paragraph_back_to_the_source(self):
+        evidence = self.result["evidence"]
+        ids = [pair["id"] for pair in self.result["result"]["bilingual_paragraphs"]]
+        self.assertEqual([item["id"] for item in evidence], ids)
+        abstract = next(item for item in evidence if item["excerpt"].startswith("Graphene oxide (GO)"))
+        self.assertEqual((abstract["file"], abstract["kind"], abstract["state"]), ("paper.md", "paragraph", "translated"))
+        self.assertIn("§", abstract["location"])
+        self.assertLessEqual(len(abstract["excerpt"]), 121)
+
+    def test_status_sources_uncertainty_and_change_records(self):
+        self.assertEqual(self.result["status"]["state"], "success")
+        self.assertEqual(self.result["sources"][0]["file"], "paper.md")
+        self.assertIsInstance(self.result["uncertainty"], list)
+        self.assertIn("finalize", [record["action"] for record in self.result["change_records"]])
+
+    def test_agent_fields_inside_and_outside_the_contract(self):
+        self.assertEqual(self.finalize[0], 0, self.finalize[1])
+        self.assertEqual(self.result["reviewer_note"], "术语与数字已逐段核对。")
+        self.assertEqual(self.result["task_answer"], "膜的截留率为 97.3%（依据 P003）。")
+        added = self.result["skill_output"]["contract"]["added_by_agent"]
+        self.assertEqual(added, ["task_answer"])
+
+    def test_agent_fields_cannot_replace_the_case_id_or_the_skill_record(self):
+        self.assertEqual(self.result["case_id"], "generic-01")
+        self.assertIsInstance(self.result["skill_output"], dict)
+        self.assertIn("case_id", self.finalize[1])
+
+
+class WarningsInCheck(unittest.TestCase):
+    """The first check lists the warnings so that the translator can act on them. Later rounds do not repeat them."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.input_dir, cls.work_dir, cls.output_dir = make_case("assemble-warn")
+        dirs = (cls.input_dir, cls.work_dir, cls.output_dir)
+        run_lt(["prepare"], *dirs)
+        segments = read_json(os.path.join(cls.work_dir, "segments.json"))["segments"]
+        write(os.path.join(cls.work_dir, "glossary.txt"), "graphene oxide => 氧化石墨烯\nreverse osmosis => 反渗透\n")
+        run_lt(["next"], *dirs)
+        translations = translate_sample(segments)
+        cls.bad_id = next(sid for sid, text in translations.items() if "不稳定，除非经过交联" in text)
+        good = translations[cls.bad_id]
+        # The polarity is reversed and the condition is lost. No number or term changes, so no error is raised.
+        translations[cls.bad_id] = good.replace("不稳定，除非经过交联", "稳定，并经过交联")
+        write(os.path.join(cls.work_dir, "tr", "batch_01.txt"), translation_file(translations))
+        cls.first = run_lt(["check"], *dirs)
+        cls.first_result = read_json(os.path.join(cls.output_dir, "result.json"))
+        write(os.path.join(cls.work_dir, "tr", "fix_01.txt"), translation_file({cls.bad_id: good}))
+        cls.second = run_lt(["check"], *dirs)
+
+    def test_first_round_names_the_paragraph_and_the_lost_cues(self):
+        code, text = self.first
+        self.assertEqual(code, 0, text)
+        self.assertIn("未解决错误 0", text)
+        self.assertIn("待人工确认的提示（1 段）", text)
+        self.assertIn(self.bad_id + ": 原文的否定表达在译文中没有找到常见的对应说法 [not]", text)
+        self.assertIn("[unless]", text)
+        self.assertIn("fix_01.txt", text)
+        self.assertIn("finalize", text)
+
+    def test_warnings_do_not_block_success_and_stay_in_the_review_list(self):
+        self.assertEqual(self.first_result["status"], "success")
+        review = self.first_result["verification"]["needs_human_review"]
+        self.assertEqual(sorted((item["id"], item["kind"]) for item in review),
+                         [(self.bad_id, "logic"), (self.bad_id, "logic")])
+        self.assertNotIn("cue", review[0])
+
+    def test_corrected_paragraph_clears_the_warning_and_the_list_is_not_repeated(self):
+        code, text = self.second
+        self.assertEqual(code, 0, text)
+        self.assertIn("待人工确认 0", text)
+        self.assertNotIn("待人工确认的提示", text)
+        self.assertIn("finalize", text)
+
+
+class ScopeAndRecovery(unittest.TestCase):
+    def test_scope_by_section_limits_the_result_to_that_range(self):
+        input_dir, work_dir, output_dir = make_case("assemble-scope")
+        self.assertEqual(run_lt(["prepare"], input_dir, work_dir, output_dir)[0], 0)
+        code, text = run_lt(["scope", "--sections", "Abstract"], input_dir, work_dir, output_dir)
+        self.assertEqual(code, 0, text)
+        self.assertIn("共 2 段", text)
+        result = read_json(os.path.join(output_dir, "result.json"))
+        ids = [p["id"] for p in result["bilingual_alignment"]]
+        self.assertEqual(ids, ["P002", "P003"])
+        task = result["skill_output"]["task"]
+        self.assertEqual((task["paragraphs_before_scope"], task["paragraphs_in_result"]), (1, 2))
+
+    def test_scope_by_section_takes_the_title_by_name(self):
+        # A task that asks for "the title and the abstract". The agent of the trial on 2026-11-30 needed
+        # a second scope call with --include to add the title.
+        for word in ("Title", "标题"):
+            input_dir, work_dir, output_dir = make_case("assemble-scope-title")
+            run_lt(["prepare"], input_dir, work_dir, output_dir)
+            code, text = run_lt(["scope", "--sections", word + ";Abstract"], input_dir, work_dir, output_dir)
+            self.assertEqual(code, 0, text)
+            self.assertIn("共 3 段", text)
+            self.assertIn("首段 P001", text)
+            ids = read_json(os.path.join(work_dir, "state.json"))["scope"]["ids"]
+            self.assertEqual(ids, ["P001", "P002", "P003"], word)
+
+    def test_scope_by_ids_and_kinds(self):
+        input_dir, work_dir, output_dir = make_case("assemble-scope-ids")
+        run_lt(["prepare"], input_dir, work_dir, output_dir)
+        code, text = run_lt(["scope", "--ids", "P001-P003", "--add-kinds", "reference"], input_dir, work_dir,
+                            output_dir)
+        self.assertEqual(code, 0, text)
+        self.assertIn("共 3 段", text)
+        segments = read_json(os.path.join(work_dir, "segments.json"))["segments"]
+        self.assertTrue(all(s["translate"] for s in segments if s["kind"] == "reference"))
+
+    def test_finalize_without_any_translation_is_an_honest_partial(self):
+        input_dir, work_dir, output_dir = make_case("assemble-nothing")
+        run_lt(["prepare"], input_dir, work_dir, output_dir)
+        code, text = run_lt(["finalize"], input_dir, work_dir, output_dir)
+        self.assertEqual(code, 0, text)
+        result = read_json(os.path.join(output_dir, "result.json"))
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["verification"]["metrics"]["coverage_rate"], 0.0)
+        self.assertIn("lt.py", result["status_detail"]["handover"])
+
+    def test_commands_before_prepare_say_what_to_do(self):
+        base = helpers.scratch("assemble-noprep")
+        code, text = run_lt(["next"], base, os.path.join(base, "work"), os.path.join(base, "output"))
+        self.assertEqual(code, 2)
+        self.assertIn("prepare", text)
+
+    def test_broken_extra_fields_file_is_reported_not_fatal(self):
+        input_dir, work_dir, output_dir = make_case("assemble-extra")
+        run_lt(["prepare"], input_dir, work_dir, output_dir)
+        write(os.path.join(work_dir, "extra_fields.json"), "{not json")
+        code, text = run_lt(["finalize"], input_dir, work_dir, output_dir)
+        self.assertEqual(code, 0, text)
+        self.assertIn("extra_fields.json", text)
+        self.assertIn("answer_summary", read_json(os.path.join(output_dir, "result.json")))
+
+
+if __name__ == "__main__":
+    unittest.main()

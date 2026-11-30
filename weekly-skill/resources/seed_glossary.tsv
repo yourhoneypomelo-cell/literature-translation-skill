@@ -1,0 +1,338 @@
+# 通用科研术语种子表（英 → 中）。三列，制表符分隔：原文、译名、领域。
+# 只收有通行译名、跨语境含义稳定的术语；一词多义的常用词（如 yield、reduction、interface）不收。
+# prepare 把在原文中出现的条目作为建议译名写入术语表模板，Agent 可以修改。追加新行即可扩充到新学科。
+source	target	domain
+ablation study	消融实验	general
+confidence interval	置信区间	statistics
+control group	对照组	general
+correlation coefficient	相关系数	statistics
+cross-validation	交叉验证	statistics
+degrees of freedom	自由度	statistics
+dependent variable	因变量	statistics
+independent variable	自变量	statistics
+hypothesis testing	假设检验	statistics
+null hypothesis	零假设	statistics
+mean absolute error	平均绝对误差	statistics
+mean squared error	均方误差	statistics
+root mean square error	均方根误差	statistics
+normal distribution	正态分布	statistics
+standard deviation	标准差	statistics
+standard error	标准误	statistics
+statistical significance	统计显著性	statistics
+sample size	样本量	statistics
+signal-to-noise ratio	信噪比	general
+systematic error	系统误差	general
+random error	随机误差	general
+time series	时间序列	statistics
+regression analysis	回归分析	statistics
+principal component analysis	主成分分析	statistics
+Monte Carlo simulation	蒙特卡罗模拟	general
+least squares method	最小二乘法	statistics
+peer review	同行评议	general
+literature review	文献综述	general
+supplementary material	补充材料	general
+supporting information	支持信息	general
+activation energy	活化能	chemistry
+adsorption	吸附	chemistry
+desorption	脱附	chemistry
+catalyst	催化剂	chemistry
+catalysis	催化	chemistry
+heterogeneous catalysis	多相催化	chemistry
+homogeneous catalysis	均相催化	chemistry
+active site	活性位点	chemistry
+turnover frequency	转换频率	chemistry
+reaction mechanism	反应机理	chemistry
+rate constant	速率常数	chemistry
+reaction rate	反应速率	chemistry
+transition state	过渡态	chemistry
+redox reaction	氧化还原反应	chemistry
+electron transfer	电子转移	chemistry
+hydrogen bond	氢键	chemistry
+covalent bond	共价键	chemistry
+ionic bond	离子键	chemistry
+van der Waals force	范德华力	chemistry
+functional group	官能团	chemistry
+molecular weight	分子量	chemistry
+polymerization	聚合	chemistry
+polymer	聚合物	chemistry
+monomer	单体	chemistry
+copolymer	共聚物	chemistry
+cross-linking	交联	chemistry
+solvent	溶剂	chemistry
+solute	溶质	chemistry
+solubility	溶解度	chemistry
+crystallization	结晶	chemistry
+distillation	蒸馏	chemistry
+titration	滴定	chemistry
+equilibrium constant	平衡常数	chemistry
+Gibbs free energy	吉布斯自由能	chemistry
+enthalpy	焓	chemistry
+entropy	熵	chemistry
+electrolyte	电解质	chemistry
+electrode	电极	chemistry
+overpotential	过电位	chemistry
+Faradaic efficiency	法拉第效率	chemistry
+current density	电流密度	chemistry
+cyclic voltammetry	循环伏安法	chemistry
+electrochemical impedance spectroscopy	电化学阻抗谱	chemistry
+hydrogen evolution reaction	析氢反应	chemistry
+oxygen evolution reaction	析氧反应	chemistry
+oxygen reduction reaction	氧还原反应	chemistry
+photocatalysis	光催化	chemistry
+metal-organic framework	金属有机框架	chemistry
+covalent organic framework	共价有机框架	chemistry
+zeolite	沸石	chemistry
+nanoparticle	纳米颗粒	materials
+specific surface area	比表面积	chemistry
+pore size distribution	孔径分布	chemistry
+chemical vapor deposition	化学气相沉积	materials
+atomic layer deposition	原子层沉积	materials
+hydrothermal synthesis	水热合成	chemistry
+calcination	煅烧	chemistry
+annealing	退火	materials
+density functional theory	密度泛函理论	chemistry
+molecular dynamics	分子动力学	chemistry
+basis set	基组	chemistry
+potential energy surface	势能面	chemistry
+highest occupied molecular orbital	最高占据分子轨道	chemistry
+lowest unoccupied molecular orbital	最低未占分子轨道	chemistry
+molecular orbital	分子轨道	chemistry
+band gap	带隙	materials
+binding energy	结合能	chemistry
+adsorption energy	吸附能	chemistry
+mass transfer	传质	chemical engineering
+heat transfer	传热	chemical engineering
+momentum transfer	动量传递	chemical engineering
+unit operation	单元操作	chemical engineering
+fixed-bed reactor	固定床反应器	chemical engineering
+fluidized bed	流化床	chemical engineering
+residence time	停留时间	chemical engineering
+space velocity	空速	chemical engineering
+pressure drop	压降	chemical engineering
+Reynolds number	雷诺数	chemical engineering
+boundary layer	边界层	chemical engineering
+laminar flow	层流	chemical engineering
+turbulent flow	湍流	chemical engineering
+computational fluid dynamics	计算流体力学	chemical engineering
+process intensification	过程强化	chemical engineering
+membrane separation	膜分离	chemical engineering
+reverse osmosis	反渗透	chemical engineering
+distillation column	精馏塔	chemical engineering
+heat exchanger	换热器	chemical engineering
+phase equilibrium	相平衡	chemical engineering
+vapor-liquid equilibrium	汽液平衡	chemical engineering
+life cycle assessment	生命周期评价	chemical engineering
+techno-economic analysis	技术经济分析	chemical engineering
+pilot plant	中试装置	chemical engineering
+feedstock	原料	chemical engineering
+biomass	生物质	chemical engineering
+pyrolysis	热解	chemical engineering
+gasification	气化	chemical engineering
+carbon capture	碳捕集	chemical engineering
+greenhouse gas	温室气体	environment
+X-ray diffraction	X 射线衍射	characterization
+scanning electron microscopy	扫描电子显微镜	characterization
+transmission electron microscopy	透射电子显微镜	characterization
+scanning transmission electron microscopy	扫描透射电子显微镜	characterization
+atomic force microscopy	原子力显微镜	characterization
+X-ray photoelectron spectroscopy	X 射线光电子能谱	characterization
+Fourier transform infrared spectroscopy	傅里叶变换红外光谱	characterization
+Raman spectroscopy	拉曼光谱	characterization
+nuclear magnetic resonance	核磁共振	characterization
+mass spectrometry	质谱	characterization
+thermogravimetric analysis	热重分析	characterization
+differential scanning calorimetry	差示扫描量热法	characterization
+energy-dispersive X-ray spectroscopy	能量色散 X 射线谱	characterization
+photoluminescence	光致发光	characterization
+crystal structure	晶体结构	materials
+lattice constant	晶格常数	materials
+lattice parameter	晶格参数	materials
+unit cell	晶胞	materials
+grain boundary	晶界	materials
+grain size	晶粒尺寸	materials
+phase transition	相变	materials
+phase diagram	相图	materials
+solid solution	固溶体	materials
+thin film	薄膜	materials
+heterostructure	异质结构	materials
+heterojunction	异质结	materials
+doping	掺杂	materials
+dopant	掺杂剂	materials
+oxygen vacancy	氧空位	materials
+charge carrier	载流子	materials
+carrier mobility	载流子迁移率	materials
+conduction band	导带	materials
+valence band	价带	materials
+Fermi level	费米能级	materials
+work function	功函数	materials
+dielectric constant	介电常数	materials
+semiconductor	半导体	materials
+superconductor	超导体	materials
+graphene	石墨烯	materials
+graphene oxide	氧化石墨烯	materials
+carbon nanotube	碳纳米管	materials
+quantum dot	量子点	materials
+perovskite	钙钛矿	materials
+two-dimensional material	二维材料	materials
+Young's modulus	杨氏模量	materials
+tensile strength	抗拉强度	materials
+yield strength	屈服强度	materials
+stress-strain curve	应力-应变曲线	materials
+fracture toughness	断裂韧性	materials
+thermal conductivity	热导率	materials
+electrical conductivity	电导率	materials
+glass transition temperature	玻璃化转变温度	materials
+lithium-ion battery	锂离子电池	energy
+solid-state electrolyte	固态电解质	energy
+energy density	能量密度	energy
+power density	功率密度	energy
+Coulombic efficiency	库仑效率	energy
+specific capacity	比容量	energy
+cycling stability	循环稳定性	energy
+supercapacitor	超级电容器	energy
+solar cell	太阳能电池	energy
+power conversion efficiency	功率转换效率	energy
+fuel cell	燃料电池	energy
+quantum mechanics	量子力学	physics
+wave function	波函数	physics
+Hamiltonian	哈密顿量	physics
+eigenvalue	本征值	physics
+eigenstate	本征态	physics
+ground state	基态	physics
+excited state	激发态	physics
+spin-orbit coupling	自旋轨道耦合	physics
+magnetic moment	磁矩	physics
+electric field	电场	physics
+magnetic field	磁场	physics
+phonon	声子	physics
+photon	光子	physics
+exciton	激子	physics
+plasmon	等离激元	physics
+refractive index	折射率	physics
+wavelength	波长	physics
+density of states	态密度	physics
+Brillouin zone	布里渊区	physics
+band structure	能带结构	physics
+first-principles calculation	第一性原理计算	physics
+tight-binding model	紧束缚模型	physics
+mean-field theory	平均场理论	physics
+order parameter	序参量	physics
+critical temperature	临界温度	physics
+boundary condition	边界条件	physics
+finite element method	有限元方法	engineering
+partial differential equation	偏微分方程	mathematics
+thermal equilibrium	热平衡	physics
+partition function	配分函数	physics
+amino acid	氨基酸	biology
+protein folding	蛋白质折叠	biology
+enzyme	酶	biology
+gene expression	基因表达	biology
+transcription factor	转录因子	biology
+messenger RNA	信使 RNA	biology
+polymerase chain reaction	聚合酶链式反应	biology
+genome	基因组	biology
+genome-wide association study	全基因组关联研究	biology
+single-cell RNA sequencing	单细胞 RNA 测序	biology
+wild type	野生型	biology
+cell line	细胞系	biology
+stem cell	干细胞	biology
+apoptosis	细胞凋亡	biology
+cell proliferation	细胞增殖	biology
+signaling pathway	信号通路	biology
+antibody	抗体	biology
+antigen	抗原	biology
+immune response	免疫应答	biology
+biomarker	生物标志物	medicine
+clinical trial	临床试验	medicine
+randomized controlled trial	随机对照试验	medicine
+placebo	安慰剂	medicine
+cohort study	队列研究	medicine
+meta-analysis	荟萃分析	medicine
+systematic review	系统综述	medicine
+odds ratio	比值比	medicine
+hazard ratio	风险比	medicine
+relative risk	相对危险度	medicine
+pharmacokinetics	药代动力学	medicine
+bioavailability	生物利用度	medicine
+half-life	半衰期	general
+microbiome	微生物组	biology
+metabolite	代谢物	biology
+phylogenetic tree	系统发育树	biology
+molecular docking	分子对接	biology
+drug delivery	药物递送	medicine
+cytotoxicity	细胞毒性	biology
+Western blot	蛋白质印迹	biology
+flow cytometry	流式细胞术	biology
+confocal microscopy	共聚焦显微镜	characterization
+machine learning	机器学习	computer science
+deep learning	深度学习	computer science
+neural network	神经网络	computer science
+convolutional neural network	卷积神经网络	computer science
+recurrent neural network	循环神经网络	computer science
+graph neural network	图神经网络	computer science
+attention mechanism	注意力机制	computer science
+self-attention	自注意力	computer science
+large language model	大语言模型	computer science
+language model	语言模型	computer science
+pre-training	预训练	computer science
+fine-tuning	微调	computer science
+prompt engineering	提示工程	computer science
+prompt injection	提示注入	computer science
+retrieval-augmented generation	检索增强生成	computer science
+zero-shot	零样本	computer science
+few-shot	少样本	computer science
+in-context learning	上下文学习	computer science
+reinforcement learning	强化学习	computer science
+supervised learning	监督学习	computer science
+unsupervised learning	无监督学习	computer science
+self-supervised learning	自监督学习	computer science
+transfer learning	迁移学习	computer science
+contrastive learning	对比学习	computer science
+generative model	生成模型	computer science
+diffusion model	扩散模型	computer science
+generative adversarial network	生成对抗网络	computer science
+variational autoencoder	变分自编码器	computer science
+loss function	损失函数	computer science
+objective function	目标函数	computer science
+gradient descent	梯度下降	computer science
+stochastic gradient descent	随机梯度下降	computer science
+backpropagation	反向传播	computer science
+learning rate	学习率	computer science
+batch size	批大小	computer science
+overfitting	过拟合	computer science
+underfitting	欠拟合	computer science
+regularization	正则化	computer science
+hyperparameter	超参数	computer science
+training set	训练集	computer science
+validation set	验证集	computer science
+test set	测试集	computer science
+confusion matrix	混淆矩阵	computer science
+receiver operating characteristic	受试者工作特征	statistics
+area under the curve	曲线下面积	statistics
+feature extraction	特征提取	computer science
+dimensionality reduction	降维	computer science
+knowledge graph	知识图谱	computer science
+natural language processing	自然语言处理	computer science
+computer vision	计算机视觉	computer science
+object detection	目标检测	computer science
+semantic segmentation	语义分割	computer science
+mutual information	互信息	computer science
+cross-entropy	交叉熵	computer science
+time complexity	时间复杂度	computer science
+interpretability	可解释性	computer science
+adversarial attack	对抗攻击	computer science
+climate change	气候变化	environment
+carbon dioxide	二氧化碳	environment
+carbon neutrality	碳中和	environment
+carbon footprint	碳足迹	environment
+renewable energy	可再生能源	energy
+wastewater treatment	废水处理	environment
+heavy metal	重金属	environment
+particulate matter	颗粒物	environment
+volatile organic compound	挥发性有机物	environment
+chemical oxygen demand	化学需氧量	environment
+water splitting	水分解	energy
+hydrogen production	制氢	energy
+desalination	海水淡化	environment
+energy storage	储能	energy
+nitrogen fixation	固氮	environment

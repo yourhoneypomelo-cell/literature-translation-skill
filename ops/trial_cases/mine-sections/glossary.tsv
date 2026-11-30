@@ -1,0 +1,9 @@
+source	target
+indirect prompt injection	间接提示注入
+retrieval-augmented generation	检索增强生成
+mutual information	互信息
+training-free	免训练
+attack-agnostic	攻击无关
+retrieved context	检索上下文
+tool-call injection	工具调用注入
+subset selection	子集选择

@@ -1,0 +1,8 @@
+{
+ "title": "ROKS paper: the whole text without the reference list",
+ "title_zh": "ROKS 论文：全文，不含参考文献列表",
+ "paper": "samples/arxiv-2611.29520v1.pdf",
+ "materials": ["case.json", "task.md", "glossary.tsv"],
+ "measure_scope": [],
+ "note": "The measured range is every paragraph lt.py 1.0.0 translates by default in this PDF with PyMuPDF 1.27: 160 paragraphs, 59789 characters, 55 display equations kept as source."
+}

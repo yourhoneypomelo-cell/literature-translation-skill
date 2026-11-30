@@ -82,4 +82,5 @@ python -B ops/check_submission.py
 
 代码和文档采用 MIT 许可，见 [`LICENSE`](LICENSE)。
 
-`samples/` 中的两篇论文按 CC BY 4.0 发布，文件未作修改，作者与出处见 [`samples/README.md`](samples/README.md)。
+`samples/` 中的两篇论文不在 MIT 许可范围内：它们按 CC BY 4.0 发布，文件未作修改，作者与出处见
+[`samples/README.md`](samples/README.md)。

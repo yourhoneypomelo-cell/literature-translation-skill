@@ -3,7 +3,7 @@
  "note": "演示用案例，由本 Skill 作者编写，不是任何正式测试案例。",
  "materials": {
   "paper": "source.md",
-  "glossary": "glossary.tsv"
+  "glossary": "glossary.txt"
  },
  "output_contract": {
   "translation": "string: 目标语言全文译文",

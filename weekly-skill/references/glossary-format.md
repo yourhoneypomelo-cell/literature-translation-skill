@@ -27,7 +27,7 @@ reverse osmosis => 反渗透
 
 | 格式 | 要求 |
 | --- | --- |
-| TSV、CSV | 前两列为原文与译名，第三列可为备注。表头行自动跳过 |
+| TSV、CSV，或制表符分隔的 `.txt` | 前两列为原文与译名，第三列可为备注。表头行自动跳过 |
 | Markdown 表格 | 前两列为原文与译名 |
 | JSON | `{"原文": "译名"}`，或对象列表，键名可为 `source`/`term`/`en` 与 `target`/`translation`/`zh` |
 | `原文 -> 译名`、`原文: 译名` | 每行一条 |
@@ -40,7 +40,7 @@ reverse osmosis => 反渗透
 | 来源 | 标记 | 规则 |
 | --- | --- | --- |
 | 案例 | `case` | 译名不可更改。Agent 写了不同译名时，脚本按案例锁定并提示；Agent 删掉的案例术语会被补回 |
-| 种子术语表 | `seed` | `resources/seed_glossary.tsv` 中的通用科研术语，作为建议写入模板，Agent 可改 |
+| 种子术语表 | `seed` | `resources/seed_glossary.txt` 中的通用科研术语，作为建议写入模板，Agent 可改 |
 | Agent | `agent` | Agent 在本次任务中确定的译名 |
 
 同一术语出现两个译名时保留先写的一条，案例条目优先，冲突写入提示。不同术语共用同一译名时给出提醒。
@@ -90,5 +90,5 @@ reverse osmosis => 反渗透
 
 ## 复用到新学科
 
-把学科术语表存为 TSV，文件名含 `glossary`，放进输入目录即可作为案例术语表生效；
-或追加到 `resources/seed_glossary.tsv`（三列：原文、译名、领域），作为建议译名长期复用。
+把学科术语表存为制表符分隔的文件，文件名含 `glossary`，放进输入目录即可作为案例术语表生效；
+或追加到 `resources/seed_glossary.txt`（三列：原文、译名、领域，制表符分隔），作为建议译名长期复用。

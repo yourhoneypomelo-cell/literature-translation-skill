@@ -12,7 +12,7 @@
 | `examples/demo_case/case.json` | `case_id`、材料路径和 `output_contract`（8 个字段） |
 | `examples/demo_case/task.md` | 任务：把 `source.md` 全文译成中文，输出段落级双语对照 |
 | `examples/demo_case/source.md` | 一篇约 200 词的英文短文：标题、摘要、引言、方法、公式、表格、题注、参考文献 |
-| `examples/demo_case/glossary.tsv` | 案例给定的两条术语 |
+| `examples/demo_case/glossary.txt` | 案例给定的两条术语（制表符分隔的文本） |
 | `examples/demo_translation.txt` | 一份示例译文，供没有 Agent 时演示核验与组装 |
 
 ## 调用
@@ -122,7 +122,7 @@ Graphene oxide (GO) membranes reject 97.3% of NaCl at 5 bar [1, 2]. The water fl
   "status_detail": {"state": "success", "label": "成功", "reason": "范围内 11 段全部翻译，核验无未解决错误",
                     "limits": [], "handover": ""},
   "sources": [{"file": "source.md", "type": "md", "extraction": {"method": "markdown"}, "paragraphs": 15},
-              {"file": "glossary.tsv", "type": "glossary", "entries": 2}],
+              {"file": "glossary.txt", "type": "glossary", "entries": 2}],
   "uncertainty": [{"id": null, "type": "convention", "text": "参考文献列表 3 条按学术惯例保留原文，未翻译。"},
                   {"id": "P003", "type": "translator", "text": "“cross-linked” 译作“交联”；原文未说明交联剂"}],
   "change_records": [{"action": "prepare", "detail": "读取 source.md（抽取方式 markdown）；分段编号 15 段，剔除页眉页脚等 0 处"},

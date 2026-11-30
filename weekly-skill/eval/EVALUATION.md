@@ -131,12 +131,18 @@
 | 只写了 `@@ack` 的修正文件，在修改记录里被记成“重写了（空）的译文” | 修改记录按文件内容如实区分：重写译文、确认误报、补充说明 | `tests/test_assemble.py`：`NotesOnly` |
 | 任务要求“标题、摘要、第 1 节”时，`scope --sections` 取不到标题，Agent 需要再调用一次 | `--sections` 接受 `Title` 或“标题” | `tests/test_assemble.py`：`test_scope_by_section_takes_the_title_by_name` |
 
+## 试验之后的改动
+
+第二组试验之后，Skill 的代码只改了一处：种子术语表改为从 `resources/seed_glossary.txt` 读取。
+原因是平台的提交格式预检不接受 `.tsv` 文件，Skill 里的三个 `.tsv` 文件都改成了内容相同、扩展名为 `.txt` 的制表符分隔文本。
+这一版没有再跑 Agent 试验，改名后的文件由 `tests/test_intake.py` 里的测试覆盖。
+
 ## 还没有验证的事
 
 - 平台的三个固定用例、它们的 `case.json` 字段和评测提示词没有公开；本试验的输出契约是自拟的。
 - 没有在 Linux 容器和 bash 环境里跑过 Agent 试验（本机没有 Docker 和 WSL）。脚本只用标准库，单元测试在 Windows 上通过。
 - 重复运行的稳定性只有每个案例 2 次的记录。
-- 译文的通顺与含义准确没有人工评分。`eval/scoring-sheet.tsv` 可以用来做这件事。
+- 译文的通顺与含义准确没有人工评分。`eval/scoring-sheet.txt` 可以用来做这件事。
 
 ## 复现
 

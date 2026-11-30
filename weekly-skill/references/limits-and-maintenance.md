@@ -57,7 +57,7 @@ weekly-skill/
 │       ├── assemble.py          result.json 与各报告
 │       └── state.py             目录、状态、译文文件
 ├── references/                  规则与约定（按需阅读）
-├── resources/seed_glossary.tsv  可复用的通用科研术语表
+├── resources/seed_glossary.txt  可复用的通用科研术语表（制表符分隔的文本）
 ├── examples/                    最小调用示例与演示案例
 └── eval/                        题集与评分表
 ```
@@ -66,7 +66,7 @@ weekly-skill/
 
 | 想做的事 | 改哪里 |
 | --- | --- |
-| 增加学科术语 | `resources/seed_glossary.tsv` 追加行：原文、译名、领域，制表符分隔 |
+| 增加学科术语 | `resources/seed_glossary.txt` 追加行：原文、译名、领域，制表符分隔 |
 | 增加单位及其中文名 | `scripts/ltlib/invariants.py` 的 `UNITS` |
 | 增加逻辑提示词 | `invariants.py` 的 `NEGATION_CUES`：原文正则、译文对应词、类别 |
 | 增加图表编号的类别或中文说法 | `invariants.py` 的 `REF_CLASSES` |

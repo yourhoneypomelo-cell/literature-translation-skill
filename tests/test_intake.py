@@ -350,6 +350,23 @@ class Terms(unittest.TestCase):
         hit = next(c for c in candidates if c["term"].lower() == "lattice constant")
         self.assertEqual(hit["suggest"], "晶格常数")
 
+    def test_the_seed_glossary_shipped_with_the_skill_is_read(self):
+        # The file is tab-separated text with the extension .txt, because the platform refuses .tsv.
+        # A missing file would give an empty list without an error, so its content is checked here.
+        resources = os.path.join(helpers.SKILL_DIR, "resources")
+        self.assertTrue(os.path.isfile(os.path.join(resources, "seed_glossary.txt")))
+        seed = dict((entry["source"], entry) for entry in terms.load_seed(resources))
+        self.assertGreater(len(seed), 300)
+        self.assertEqual(seed["ablation study"]["target"], "消融实验")
+        self.assertEqual(seed["confidence interval"]["origin"], "seed")
+        self.assertNotIn("source", seed)
+
+    def test_a_seed_glossary_kept_as_tsv_is_still_read(self):
+        folder = scratch("intake-seed-tsv")
+        write(os.path.join(folder, "seed_glossary.tsv"), "source\ttarget\tdomain\nband gap\t带隙\tphysics\n")
+        self.assertEqual([(e["source"], e["target"]) for e in terms.load_seed(folder)], [("band gap", "带隙")])
+        self.assertEqual(terms.load_seed(scratch("intake-seed-none")), [])
+
 
 class CaseDiscovery(unittest.TestCase):
     def test_case_contract_materials_and_glossary(self):
@@ -452,6 +469,25 @@ class PrepareCommand(unittest.TestCase):
             self.assertIn(field, result)
         self.assertEqual(result["status"], "partial")
         self.assertEqual(result["status_detail"]["label"], "部分完成")
+
+    def test_the_demo_case_of_the_skill_runs_with_its_glossary_in_a_txt_file(self):
+        # examples/demo_case is what a reader of the Skill runs first. Its glossary is glossary.txt.
+        demo = os.path.join(helpers.SKILL_DIR, "examples", "demo_case")
+        base = scratch("intake-demo")
+        code, text = run_lt(["prepare"], demo, os.path.join(base, "work"), os.path.join(base, "output"))
+        self.assertEqual(code, 0, text)
+        self.assertIn("case_id = demo-translation-example", text)
+        self.assertIn("案例术语表 2 条", text)
+        self.assertIn("原文：source.md", text)
+        with open(os.path.join(base, "work", "glossary.txt"), encoding="utf-8") as handle:
+            glossary = handle.read()
+        self.assertIn("graphene oxide => 氧化石墨烯", glossary)
+        self.assertIn("reverse osmosis => 反渗透", glossary)
+        result = read_json(os.path.join(base, "output", "result.json"))
+        self.assertIn({"file": "glossary.txt", "type": "glossary", "entries": 2},
+                      [{k: s.get(k) for k in ("file", "type", "entries")} for s in result["sources"]])
+        # Nothing was written into the Skill folder by the run.
+        self.assertEqual(sorted(os.listdir(demo)), ["case.json", "glossary.txt", "source.md", "task.md"])
 
     def test_prepare_without_material_reports_cannot_judge(self):
         base = scratch("intake-empty")

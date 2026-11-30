@@ -574,9 +574,16 @@ def mine_candidates(segments, known=(), seed=(), limit=40):
 
 
 def load_seed(resource_dir):
-    """Read the reusable seed glossary shipped with the Skill. A missing file gives an empty list."""
-    path = os.path.join(resource_dir, "seed_glossary.tsv")
-    if not os.path.exists(path):
+    """Read the reusable seed glossary shipped with the Skill. A missing file gives an empty list.
+
+    The file is tab-separated text named seed_glossary.txt: the platform's check of a submission
+    refuses the extension .tsv. A seed_glossary.tsv that a user keeps beside it is read as well.
+    """
+    for name in ("seed_glossary.txt", "seed_glossary.tsv"):
+        path = os.path.join(resource_dir, name)
+        if os.path.exists(path):
+            break
+    else:
         return []
     entries = []
     with open(path, encoding="utf-8-sig") as handle:

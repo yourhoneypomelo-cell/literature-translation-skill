@@ -12,7 +12,8 @@ Rules, with their source in docs/specs/translation-skill/requirements.md and doc
     AC2  GITHUB_URL.txt in the root, line 1 a GitHub link, line 2 optionally a file of the submission
     AC9  usage notes and a minimal call example that is marked as an example
     D2   the skill is named weekly-skill
-    D3   only .md, .py, .json, .txt and .tsv files, and no file named result*.json
+    D10  only .md, .py, .json and .txt files, and no file named result*.json. The platform's precheck
+         refuses .tsv, .jsonl, .log, .pdf and files without an extension as "unsupported Skill resource"
 
 The limits are read strictly: 500 KB is 500,000 bytes and 2 MB is 2,000,000 bytes.
 Prints SUBMISSION_OK and exits with 0 when every rule holds; otherwise lists each problem and exits with 1.
@@ -32,7 +33,7 @@ MAX_FILES = 50
 MAX_FILE_BYTES = 500 * 1000
 MAX_TOTAL_BYTES = 2 * 1000 * 1000
 MAX_CATALOG_DESCRIPTION = 500          # the harness shows at most this many characters of the description
-ALLOWED_EXTENSIONS = (".md", ".py", ".json", ".txt", ".tsv")
+ALLOWED_EXTENSIONS = (".md", ".py", ".json", ".txt")
 NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 RESULT_NAME_RE = re.compile(r"^result.*\.json$", re.I)
 RUN_FOLDERS = ("lt_work", "lt_output", "__pycache__")   # what lt.py or Python writes when run inside the folder

@@ -1,7 +1,7 @@
 # 题集：文献翻译能力检查
 
 十四道题，每道针对一种真实论文里常见的翻译难点。拿任意一篇论文、任意一种翻译方案（基础 Agent、
-加载了 Skill 的 Agent、人工、商用翻译工具）都可以照着做，用 `scoring-sheet.tsv` 记分。
+加载了 Skill 的 Agent、人工、商用翻译工具）都可以照着做，用 `scoring-sheet.txt` 记分。
 
 用法：选材 → 让被测方案完成翻译 → 按“怎么看”一栏检查 → 把结果记到评分表。
 凡是写着“脚本指标”的，可以把被测译文按 `references/workflow.md` 的 `import` 命令导入后由 `lt.py check` 直接算出，

@@ -120,16 +120,17 @@ python3 scripts/lt.py finalize --work ./work
 
 ## 题集与评分表
 
-`eval/question-set.md` 是可复用的题集，`eval/scoring-sheet.tsv` 是对应的评分表，可直接用于别的论文和别的翻译方案。
+`eval/question-set.md` 是可复用的题集，`eval/scoring-sheet.txt` 是对应的评分表（制表符分隔的文本，可直接导入表格软件），
+可直接用于别的论文和别的翻译方案。
 
 `eval/EVALUATION.md` 记录了作者在本机做的一组对比试验：同一个 Agent 装与不装本 Skill，各自完成两篇论文的翻译任务，
 并说明了度量方法、试验条件与平台环境的差别，以及还没有验证的事。它不是平台的评测结果。
 
 ## 复用到新学科
 
-1. 把学科术语表存为文件名含 `glossary` 的 TSV 放进输入目录，或追加到 `resources/seed_glossary.tsv`。
+1. 把学科术语表存为文件名含 `glossary` 的制表符分隔文件放进输入目录，或追加到 `resources/seed_glossary.txt`。
 2. 学科特有的单位、编号说法、小标题名称按 `references/limits-and-maintenance.md` 的“怎么改”一节追加。
-3. 用 `eval/question-set.md` 选两三篇本学科论文跑一遍，按 `eval/scoring-sheet.tsv` 记分。
+3. 用 `eval/question-set.md` 选两三篇本学科论文跑一遍，按 `eval/scoring-sheet.txt` 记分。
 
 ## 许可
 

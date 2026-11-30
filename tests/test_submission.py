@@ -78,18 +78,18 @@ class Limits(unittest.TestCase):
 
     def test_a_file_over_500_kb(self):
         folder = make_folder("big")
-        put(folder, "resources/big.tsv", "a" * 500001)
-        self.assertRejected(folder, "resources/big.tsv has 500001 bytes")
+        put(folder, "resources/big.txt", "a" * 500001)
+        self.assertRejected(folder, "resources/big.txt has 500001 bytes")
 
     def test_a_file_of_exactly_500_kb_is_accepted(self):
         folder = make_folder("big-ok")
-        put(folder, "resources/big.tsv", "a" * 500000)
+        put(folder, "resources/big.txt", "a" * 500000)
         self.assertEqual(self.check(folder)["errors"], [])
 
     def test_more_than_2_mb_in_total(self):
         folder = make_folder("total")
         for index in range(5):
-            put(folder, "resources/part_%d.tsv" % index, "a" * 450000)
+            put(folder, "resources/part_%d.txt" % index, "a" * 450000)
         errors = self.assertRejected(folder, "bytes in total; at most 2000000")
         self.assertEqual(len(errors), 1)
 
@@ -109,6 +109,21 @@ class Limits(unittest.TestCase):
             folder = make_folder("type")
             put(folder, "resources/" + name, "x\n")
             self.assertRejected(folder, "file type not accepted by the platform check: resources/" + name)
+
+    def test_tab_separated_files_are_rejected_as_the_platform_does(self):
+        # Attempt 127705 of 2026-11-30 did not reach the evaluation: "unsupported Skill resource:
+        # scoring-sheet.tsv". The public attempt list holds 37 such refusals of .tsv files, and one
+        # message names only the first file of a folder tree, so every .tsv has to go.
+        for name in ("eval/scoring-sheet.tsv", "resources/seed_glossary.tsv", "examples/demo_case/glossary.tsv",
+                     "resources/table.csv", "resources/Table.TSV"):
+            folder = make_folder("tsv")
+            put(folder, name, "source\ttarget\n")
+            self.assertRejected(folder, "file type not accepted by the platform check: " + name)
+
+    def test_the_same_table_as_plain_text_is_accepted(self):
+        folder = make_folder("tsv-as-txt")
+        put(folder, "resources/seed_glossary.txt", "source\ttarget\nband gap\t带隙\n")
+        self.assertEqual(self.check(folder)["errors"], [])
 
     def test_compiled_python_and_run_output_left_in_the_folder(self):
         folder = make_folder("leftover")
@@ -318,9 +333,12 @@ class RealSkillFolder(unittest.TestCase):
                      "references/glossary-format.md", "references/alignment-conventions.md",
                      "references/verification-rules.md", "references/failure-handling.md",
                      "references/output-schema.md", "references/limits-and-maintenance.md",
-                     "resources/seed_glossary.tsv", "eval/question-set.md", "eval/scoring-sheet.tsv",
+                     "resources/seed_glossary.txt", "eval/question-set.md", "eval/scoring-sheet.txt",
                      "scripts/lt.py"):
             self.assertIn(name, self.files)
+        # Only the four file types that no refusal of the platform's precheck names.
+        for relative in self.files:
+            self.assertIn(os.path.splitext(relative)[1].lower(), (".md", ".py", ".json", ".txt"), relative)
         line = next(line for line in self.report["summary"] if line.startswith("documents:"))
         self.assertIn("examples/minimal-example.md (marked as an example)", line)
 

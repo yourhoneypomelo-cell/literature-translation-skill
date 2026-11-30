@@ -51,8 +51,8 @@ PRICES = {"off_peak": {"miss": 1.0, "hit": 0.02, "out": 4.0}, "peak": {"miss": 2
 STRICT_KINDS = ("number", "citation", "ref", "formula", "link")
 COVER = 0.6
 CJK = re.compile(r"[\u4e00-\u9fff]")
-TARGET_KEY = re.compile(r"transl|target|(?:^|_)zh(?:$|_)|chinese|\u8bd1", re.I)
-SOURCE_KEY = re.compile(r"source|origin|(?:^|_)src(?:$|_)|(?:^|_)en(?:$|_)|english|\u539f\u6587", re.I)
+TARGET_FIELD = re.compile(r"transl|target|(?:^|_)zh(?:$|_)|chinese|\u8bd1", re.I)
+SOURCE_FIELD = re.compile(r"source|origin|(?:^|_)src(?:$|_)|(?:^|_)en(?:$|_)|english|\u539f\u6587", re.I)
 WORD = re.compile(r"[A-Za-z]{3,}")
 MARK_START = "<!-- TABLES:START -->"
 MARK_END = "<!-- TABLES:END -->"
@@ -123,7 +123,7 @@ def _pair_of(item):
     # A field named as a translation is one, also when it holds no Chinese: a line of notation is
     # the same in both languages. Otherwise the translation is the string with the most Chinese
     # characters; the share of Chinese is no test, because a paragraph of names keeps its Latin letters.
-    named = [(key, value) for key, value in strings if TARGET_KEY.search(key)]
+    named = [(key, value) for key, value in strings if TARGET_FIELD.search(key)]
     target = max(named, key=lambda pair: len(pair[1])) if named else None
     if target is None:
         for key, value in strings:
@@ -133,7 +133,7 @@ def _pair_of(item):
     if target is None:
         return None
     named = [(key, value) for key, value in strings
-             if key != target[0] and SOURCE_KEY.search(key) and not TARGET_KEY.search(key)]
+             if key != target[0] and SOURCE_FIELD.search(key) and not TARGET_FIELD.search(key)]
     if named:
         return max(named, key=lambda pair: len(pair[1]))[1], target[1]
     source = ""

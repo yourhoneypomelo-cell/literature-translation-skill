@@ -77,9 +77,12 @@ STATUS_WORDS = (
 RESERVED_FIELDS = ("case_id", "skill_output", "status_detail")
 # The large parts of the result, and the keys under which our own objects hold them. A part is written
 # once: when a member the contract names carries it, our own key for it is left out.
-OWN_PARTS = {"bilingual_paragraphs": "pairs", "paragraphs": "pairs", "glossary": "glossary",
-             "translation": "text", "full_text": "text"}
+OWN_PARTS = {"bilingual_paragraphs": "pairs", "paragraphs": "pairs", "glossary": "glossary"}
+# Keys of our own items that are written only under a key the contract names for them. The excerpt of
+# an evidence item repeats the source text, which the paragraph list holds already.
+OPTIONAL_KEYS = {"evidence": ("excerpt",)}
 PLACEHOLDER_REASON = "脚本无法自动生成该契约字段，执行 Agent 也未提供；本次运行的全部产出见 skill_output"
+LINE_LIMIT = 120                   # in result.json a list or an object shorter than this stays on one line
 
 
 def atomic_write(path, text):
@@ -93,7 +96,36 @@ def atomic_write(path, text):
 
 
 def write_json(path, value):
+    """Write a file of the work folder: indented, for a person or an agent who opens it."""
     atomic_write(path, json.dumps(value, ensure_ascii=False, indent=1) + "\n")
+
+
+def _flat(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _opened(value, depth):
+    flat = _flat(value)
+    if isinstance(value, dict) and value and depth < 2 and (depth == 0 or len(flat) > LINE_LIMIT):
+        return "{\n" + ",\n".join("%s:%s" % (_flat(str(key)), _opened(item, depth + 1))
+                                  for key, item in value.items()) + "\n}"
+    if isinstance(value, list) and value and depth < 3 and len(flat) > LINE_LIMIT:
+        return "[\n" + ",\n".join(_flat(item) for item in value) + "\n]"
+    return flat
+
+
+def result_text(value):
+    """The text of result.json: no indentation, one line for each field and for each item of a long list.
+
+    Indentation made up an eighth of the file. Without it the file is small, and a tool that reads by
+    line still finds a paragraph, because the record of a paragraph is one line. An object field is
+    opened the same way, so that a paragraph list inside it is written like one at the top.
+    """
+    return _opened(value, 0) + "\n"
+
+
+def write_result(path, value):
+    atomic_write(path, result_text(value))
 
 
 def location(segment):
@@ -121,11 +153,43 @@ def scope_range(segments, scope):
     return hits[0], hits[-1]
 
 
-def build_pairs(segments, translations, results, notes, scope, target_lang, full=True):
+def sentence_map(beads):
+    """Which sentences of the source go with which of the target, by their numbers within the paragraph.
+
+    "1=1 2-3=2 4=-" reads: sentence 1 is sentence 1 of the target, sentences 2 and 3 became sentence 2,
+    and sentence 4 has no counterpart. The texts are not repeated: they stand in the paragraph itself.
+    """
+    def side(numbers):
+        if not numbers:
+            return "-"
+        numbers = sorted(numbers)
+        runs = [[numbers[0], numbers[0]]]
+        for number in numbers[1:]:
+            if number == runs[-1][1] + 1:
+                runs[-1][1] = number
+            else:
+                runs.append([number, number])
+        return ",".join(str(low) if low == high else "%d-%d" % (low, high) for low, high in runs)
+
+    return " ".join("%s=%s" % (side(bead["src"]), side(bead["tgt"])) for bead in beads)
+
+
+def term_line(term):
+    """A locked term as it was applied in one paragraph."""
+    line = "%s → %s" % (term["source"], term["target"])
+    if term["state"] == "backfilled":
+        line += "（脚本回填）"
+    elif term["state"] == "missing":
+        line += "（译文中未使用）"
+    return line
+
+
+def build_pairs(segments, translations, results, notes, scope, target_lang):
     """One record per segment of the source, in reading order.
 
     With a scope, the records run from the first to the last paragraph in scope. What lies between
     them and is kept as source, such as a formula, stays in place, so the text reads without gaps.
+    A record holds the source and the translation once. Its sentences are named by number.
     """
     by_id = {r["id"]: r for r in results}
     pairs = []
@@ -157,12 +221,12 @@ def build_pairs(segments, translations, results, notes, scope, target_lang, full
         if state == "translated" and result is not None:
             basis = {}
             if result["terms"]:
-                basis["terms"] = [{"source": t["source"], "target": t["target"], "origin": t["origin"],
-                                   "state": t["state"]} for t in result["terms"]]
+                basis["terms"] = [term_line(term) for term in result["terms"]]
             kept = result["protected"]
             if kept["total"]:
-                basis["protected_tokens"] = {"kept": kept["kept"], "total": kept["total"],
-                                             "items": segment.get("protected") or []}
+                basis["protected"] = "%d/%d" % (kept["kept"], kept["total"])
+                if segment.get("protected"):
+                    basis["protected"] += ": " + " · ".join(segment["protected"])
             segment_notes = [n["text"] for n in notes.get(sid, []) if n.get("type") in ("note", "ack")]
             if segment_notes:
                 basis["translator_notes"] = segment_notes
@@ -172,13 +236,12 @@ def build_pairs(segments, translations, results, notes, scope, target_lang, full
                                           "原文此段跨栏，已接续为一段" for j in segment["joins"]]
             if basis:
                 pair["basis"] = basis
-            if result.get("alignment") and full:
+            if result.get("alignment"):
                 alignment = result["alignment"]
-                target_sentences = split_sentences(translation, target_lang if target_lang in ("zh", "en") else None)
                 pair["sentences"] = {
-                    "source": segment.get("sentences") or [segment["text"]],
-                    "target": target_sentences,
-                    "alignment": [[bead["src"], bead["tgt"]] for bead in alignment["beads"]],
+                    "source": alignment.get("source_sentences") or len(segment.get("sentences") or [segment["text"]]),
+                    "target": alignment.get("target_sentences") or len(_target_sentences(translation, target_lang)),
+                    "map": sentence_map(alignment["beads"]),
                     "confidence": alignment["confidence"],
                 }
             issues = [i for i in result["issues"]]
@@ -186,6 +249,10 @@ def build_pairs(segments, translations, results, notes, scope, target_lang, full
                 pair["checks"] = [{"level": i["level"], "kind": i["kind"], "message": i["message"]} for i in issues]
         pairs.append(pair)
     return pairs
+
+
+def _target_sentences(translation, target_lang):
+    return split_sentences(translation, target_lang if target_lang in ("zh", "en") else None)
 
 
 def full_text(pairs):
@@ -222,12 +289,9 @@ def bilingual_markdown(pairs, header):
         basis = pair.get("basis") or {}
         extra = []
         if basis.get("terms"):
-            extra.append("\u672f\u8bed\uff1a" + "\uff1b".join("%s \u2192 %s" % (t["source"], t["target"])
-                                                           for t in basis["terms"]))
-        if basis.get("protected_tokens"):
-            kept = basis["protected_tokens"]
-            extra.append("\u4fdd\u7559\u9879 %d/%d\uff1a%s" % (kept["kept"], kept["total"],
-                                                           " \u00b7 ".join(kept["items"])))
+            extra.append("\u672f\u8bed\uff1a" + "\uff1b".join(basis["terms"]))
+        if basis.get("protected"):
+            extra.append("\u4fdd\u7559\u9879 " + basis["protected"])
         if basis.get("source_joined"):
             extra.append("\uff1b".join(basis["source_joined"]))
         if basis.get("translator_notes"):
@@ -242,18 +306,27 @@ def bilingual_markdown(pairs, header):
     return "\n".join(out)
 
 
-def sentence_table(pairs):
+def sentence_table(segments, results, pairs, target_lang):
+    """The sentence alignment with the sentence texts, one row for each aligned unit.
+
+    This table is a report for a reader. result.json names the same units by number only.
+    """
+    by_segment = {segment["id"]: segment for segment in segments}
+    by_result = {result["id"]: result for result in results}
     rows = ["id\tsource_sentences\ttarget_sentences\tconfidence\tsource_text\ttarget_text"]
     for pair in pairs:
-        sentences = pair.get("sentences")
-        if not sentences:
+        result = by_result.get(pair["id"])
+        if not pair.get("sentences") or result is None or not result.get("alignment"):
             continue
-        for src, tgt in sentences["alignment"]:
-            source_text = " ".join(sentences["source"][i - 1] for i in src if 0 < i <= len(sentences["source"]))
-            target_text = "".join(sentences["target"][j - 1] for j in tgt if 0 < j <= len(sentences["target"]))
+        segment = by_segment[pair["id"]]
+        source = segment.get("sentences") or [segment["text"]]
+        target = _target_sentences(pair["translation"], target_lang)
+        for bead in result["alignment"]["beads"]:
+            source_text = " ".join(source[i - 1] for i in bead["src"] if 0 < i <= len(source))
+            target_text = "".join(target[j - 1] for j in bead["tgt"] if 0 < j <= len(target))
             rows.append("\t".join([
-                pair["id"], ",".join(str(i) for i in src), ",".join(str(j) for j in tgt),
-                sentences["confidence"], source_text.replace("\t", " "), target_text.replace("\t", " ")]))
+                pair["id"], ",".join(str(i) for i in bead["src"]), ",".join(str(j) for j in bead["tgt"]),
+                result["alignment"]["confidence"], source_text.replace("\t", " "), target_text.replace("\t", " ")]))
     return "\n".join(rows) + "\n"
 
 
@@ -429,7 +502,7 @@ def _basis_text(pair):
     basis = pair.get("basis") or {}
     parts = []
     if basis.get("terms"):
-        parts.append("术语：" + "；".join("%s → %s" % (t["source"], t["target"]) for t in basis["terms"]))
+        parts.append("术语：" + "；".join(basis["terms"]))
     if basis.get("translator_notes"):
         parts.append("译注：" + "；".join(basis["translator_notes"]))
     if basis.get("source_joined"):
@@ -478,16 +551,25 @@ ITEM_KEYS = {
 ITEM_KEYS["translation"] = ITEM_KEYS["main_result"] = ITEM_KEYS["untranslated"] = ITEM_KEYS["pairs"]
 
 
+def _without_optional(item, provider):
+    """An item of ours without the keys that are written only when the contract names them."""
+    optional = OPTIONAL_KEYS.get(provider, ())
+    if not optional or not isinstance(item, dict):
+        return item
+    return {key: value for key, value in item.items() if key not in optional}
+
+
 def _named_keys(item, child_fields, provider, languages):
     """Give one item of a list the keys the contract names for it.
 
     The keys of the contract come first. A key of ours whose content now sits under a key of the
-    contract is dropped, so that no text is written twice; every other key of ours stays. A key of the
-    contract that nothing here stands for is written as null.
+    contract is dropped, so that no text is written twice; every other key of ours stays, except
+    the optional ones. A key of the contract that nothing here stands for is written as null.
     """
     if not isinstance(item, dict):
         return item
     rules = ITEM_KEYS.get(provider, ())
+    optional = OPTIONAL_KEYS.get(provider, ())
     source_key = "source" if provider != "evidence" else "excerpt"
     target_key = "target" if provider == "glossary" else "translation"
     out = {}
@@ -519,7 +601,7 @@ def _named_keys(item, child_fields, provider, languages):
             moved.add(ours)
         out[name] = value
     for key, value in item.items():
-        if key not in out and key not in moved:
+        if key not in out and key not in moved and key not in optional:
             out[key] = value
     return out
 
@@ -533,23 +615,26 @@ def _provided(field, provider, canon):
     wanted = field.get("type")
     low = field["name"].lower()
     carries = set()
+    # The translation is written once. Where a field holds the paragraph list, the list is the
+    # translation, and the same text is not added beside it as one string. The bilingual text holds
+    # every paragraph with its source, so a field that carries it carries the paragraph list.
     if provider == "translation":
         if wanted == "array":
             value, carries = canon["pairs"], {"pairs"}
         elif wanted == "object":
-            value, carries = {"full_text": canon["translation"], "paragraphs": canon["pairs"]}, {"pairs", "text"}
+            value, carries = {"paragraphs": canon["pairs"]}, {"pairs"}
         else:
             value, carries = canon["translation"], {"text"}
     elif provider == "main_result":
         if wanted == "string":
-            value = canon["bilingual_text"]
+            value, carries = canon["bilingual_text"], {"pairs"}
         elif wanted == "array":
             value, carries = canon["pairs"], {"pairs"}
         else:
-            value, carries = dict(canon["main_result"]), {"pairs", "glossary", "text"}
+            value, carries = dict(canon["main_result"]), {"pairs", "glossary"}
     elif provider == "pairs":
         value = canon["bilingual_text"] if wanted == "string" else canon["pairs"]
-        carries = set() if wanted == "string" else {"pairs"}
+        carries = {"pairs"}
     elif provider == "status":
         value = status_word(canon["status"]["state"], field) if wanted == "string" else \
             _as_type(canon["status"], wanted)
@@ -564,7 +649,8 @@ def _provided(field, provider, canon):
             value = canon["evidence_text"]
         elif wanted == "object":
             value = {"location_scheme": (canon["sources"][0].get("location_scheme") if canon["sources"] else None),
-                     "files": canon["sources"], "paragraphs": canon["evidence"]}
+                     "files": canon["sources"],
+                     "paragraphs": [_without_optional(item, provider) for item in canon["evidence"]]}
         else:
             value = canon["evidence"]
     elif provider == "languages":
@@ -613,6 +699,8 @@ def _fill_field(field, canon, extra, prefix=""):
         missing = []
         if child_fields and isinstance(value, list):
             value = [_named_keys(item, child_fields, provider, languages) for item in value]
+        elif isinstance(value, list) and provider in OPTIONAL_KEYS:
+            value = [_without_optional(item, provider) for item in value]
         elif child_fields and isinstance(value, dict) and not per_item:
             # The contract names the members of this object. They come first, each filled by its own
             # name. What we hold besides is added, except a part that a named member carries already.
@@ -736,6 +824,7 @@ def build_result(context):
     title_pair = next((p for p in pairs if p["kind"] == "title"), None)
     source_file = context["sources"][0].get("file") if context["sources"] else None
     # Where each paragraph of the result sits in the material: the evidence a reader checks it against.
+    # The excerpt is written only under a key the contract names for a quote (OPTIONAL_KEYS).
     evidence = [{"id": p["id"], "file": source_file, "page": p.get("page"), "location": p["location"],
                  "kind": p["kind"], "state": p["state"], "excerpt": shorten(p["source"], 120)}
                 for p in pairs if p["state"] != "out_of_scope"]
@@ -754,8 +843,7 @@ def build_result(context):
         "pairs": pairs,
         "bilingual_text": bilingual_text,
         "translation": translation,
-        "main_result": {"translation": translation, "bilingual_paragraphs": pairs, "glossary": table,
-                        "verification_summary": summary},
+        "main_result": {"bilingual_paragraphs": pairs, "glossary": table, "verification_summary": summary},
         "glossary": table,
         "glossary_text": glossary_tsv(table),
         "verification": verification,
@@ -764,8 +852,8 @@ def build_result(context):
         "uncertainty": uncertainty,
         "uncertainty_text": "\n".join("%s: %s" % (u.get("id") or "-", u["text"]) for u in uncertainty),
         "evidence": evidence,
-        "evidence_text": "\n".join("%s | %s | %s | %s" % (e["id"], e["file"] or "-", e["location"] or "-",
-                                                         e["excerpt"]) for e in evidence),
+        "evidence_text": "\n".join("%s | %s | %s" % (e["id"], e["file"] or "-", e["location"] or "-")
+                                   for e in evidence),
         "untranslated": untranslated,
         "translator_notes": translator_notes,
         "sources": context["sources"],
@@ -779,7 +867,7 @@ def build_result(context):
         "languages": {"source": context.get("source_lang"), "target": context["target_lang"]},
         "title": {"source": title_pair["source"], "translation": title_pair["translation"]} if title_pair else None,
         "title_text": (title_pair["translation"] or title_pair["source"]) if title_pair else "",
-        "artifacts": context.get("artifacts") or [],
+        "artifacts": (context.get("artifacts") or []) + (context.get("reports") or []),
         "elapsed": context.get("elapsed"),
         "method": "weekly-skill %s：原文分段编号 → 术语表锁定与全篇回填 → 分批翻译 → 数字、单位、引用、公式与编号核验 → "
                   "句级对齐 → 按输出契约组装结果" % __version__,
@@ -846,7 +934,9 @@ def build_result(context):
         "verification": once("verification", verification),
         "metrics": metrics,
         "timing": context.get("timing"),
+        # The output folder holds result.json alone. The reports for a reader are in the work folder.
         "files": context.get("artifacts") or [],
+        "reports": context.get("reports") or [],
     }
     canon["ignored_agent_keys"] = ignored
     canon["added_by_agent"] = added

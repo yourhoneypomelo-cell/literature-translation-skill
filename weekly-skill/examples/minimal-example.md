@@ -52,7 +52,7 @@ python3 scripts/lt.py finalize $D
 ### prepare（节选）
 
 ```text
-[lt 1.0.0] prepare 完成，用时 0.3 秒。⏱ 已用时约 40 秒 / 预算 900 秒。
+[lt 1.1.0] prepare 完成，用时 0.3 秒。⏱ 已用时约 40 秒 / 预算 900 秒。
 案例：case_id = demo-translation-example（来源：case.json 字段 case_id）
 输出契约（8 个字段，位置 $.output_contract）：
   - translation [string] → 脚本自动填充（translation）
@@ -86,9 +86,22 @@ Graphene oxide (GO) membranes reject 97.3% of NaCl at 5 bar [1, 2]. The water fl
 状态: 成功（范围内 11 段全部翻译，核验无未解决错误）。段落覆盖 11/11（100.0%）；术语一致 11/11（100.0%）；
 保留项（数字、引用、图表公式编号） 25/25（100.0%）；句对齐 100.0%；未解决错误 0；待人工确认 0。
 下一步运行：python3 "…/scripts/lt.py" finalize
+
+[lt] finalize 完成。⏱ 已用时约 42 秒 / 预算 900 秒。
+输出文件（输出目录只放这一个）：
+  /tmp/lt_demo/out/result.json — 结构化结果（含 case_id 与全部契约字段），12 KB
+供人阅读的报告（在工作目录 /tmp/lt_demo/work/reports，不属于提交产物）：
+  bilingual.md — 段落级双语对照，含译法依据与核验提示
+  glossary.tsv — 锁定术语表与一致性统计
+  sentence_alignment.tsv — 句级对齐表（含每句原文与译文）
+  verification_report.md — 核验报告与人工确认清单
+契约字段：translation←translation；bilingual_alignment←pairs；glossary←glossary；…
+result.json 已由脚本生成并校验（JSON 合法、case_id 与契约字段齐全），不必再读取或复核。
 ```
 
 ### result.json（示意，已删节）
+
+实际文件不缩进：顶层每个字段一行，每个段落对一行。下面为了便于阅读加了换行和缩进。
 
 ```json
 {
@@ -103,12 +116,10 @@ Graphene oxide (GO) membranes reject 97.3% of NaCl at 5 bar [1, 2]. The water fl
       "source": "Graphene oxide (GO) membranes reject 97.3% of NaCl at 5 bar [1, 2]. …",
       "translation": "氧化石墨烯（graphene oxide，GO）膜在 5 bar 下对 NaCl 的截留率为 97.3% [1, 2]。……",
       "basis": {
-        "terms": [{"source": "graphene oxide", "target": "氧化石墨烯", "origin": "case", "state": "ok"},
-                  {"source": "water flux", "target": "水通量", "origin": "agent", "state": "ok"}],
-        "protected_tokens": {"kept": 6, "total": 6, "items": ["[1, 2]", "Fig. 2a", "97.3%", "5 bar", "…"]}
+        "terms": ["graphene oxide → 氧化石墨烯", "water flux → 水通量"],
+        "protected": "6/6: [1, 2] · Fig. 2a · 97.3% · 5 bar · 12.5 L m⁻² h⁻¹ · 3"
       },
-      "sentences": {"source": ["…", "…", "…"], "target": ["…", "…", "…"],
-                    "alignment": [[[1], [1]], [[2], [2]], [[3], [3]]], "confidence": "high"}
+      "sentences": {"source": 3, "target": 3, "map": "1=1 2=2 3=3", "confidence": "high"}
     },
     {"id": "P008", "kind": "formula", "state": "kept_as_source", "reason": "行间公式，原样保留",
      "source": "$$ J = V / (A t) $$", "translation": "$$ J = V / (A t) $$"}
@@ -129,9 +140,13 @@ Graphene oxide (GO) membranes reject 97.3% of NaCl at 5 bar [1, 2]. The water fl
                      {"action": "glossary_lock", "detail": "锁定术语 5 条"},
                      {"action": "check", "detail": "第 1 轮核验：错误 0 处，待人工确认 0 处"},
                      {"action": "finalize", "detail": "组装最终结果"}],
-  "skill_output": {"skill": {"name": "weekly-skill", "version": "1.0.0"}, "metrics": {"…": "…"}}
+  "skill_output": {"skill": {"name": "weekly-skill", "version": "1.1.0"}, "metrics": {"…": "…"},
+                   "files": ["/tmp/lt_demo/out/result.json"],
+                   "reports": ["/tmp/lt_demo/work/reports/bilingual.md", "…"]}
 }
 ```
+
+句级对齐 `"map": "1=1 2=2 3=3"` 只写句号，句子原文不重抄；读法见 `references/alignment-conventions.md`。
 
 ## 试一试核验能发现什么
 

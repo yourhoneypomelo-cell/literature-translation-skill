@@ -9,7 +9,8 @@ Commands, in the order a run uses them:
     next        lock the glossary, check what was written so far, print the next batch to translate
     import      take in a translation that already exists, to check it instead of translating
     check       run every check on all translations and print the paragraphs to redo
-    finalize    write result.json, the bilingual text, the glossary and the verification report
+    finalize    write result.json, alone in the output folder, and the reports for a reader (bilingual
+                text, glossary, sentence table, verification report) to the folder reports of the work folder
     status      say where the run stands and what to do next
 
 Folders: input /input, work /app/work, output /app/output. Override them with --input, --work and
@@ -39,6 +40,11 @@ DEFAULT_BATCH_CHARS = 6000
 MAX_BATCH_SEGMENTS = 40
 WARN_LIST_LIMIT = 12               # paragraphs with warnings that `check` shows to the translator
 TITLE_WORDS = ("title", "\u6807\u9898", "\u9898\u76ee", "\u9898\u540d")   # scope --sections "Title;Abstract"
+REPORTS_FOLDER = "reports"         # under the work folder: what a person reads beside result.json
+REPORT_FILES = (("bilingual.md", "段落级双语对照，含译法依据与核验提示"),
+                ("glossary.tsv", "锁定术语表与一致性统计"),
+                ("sentence_alignment.tsv", "句级对齐表（含每句原文与译文）"),
+                ("verification_report.md", "核验报告与人工确认清单"))
 
 
 def out(*lines):
@@ -338,11 +344,10 @@ def refresh(state, segments_data, final=False):
         except ValueError as exc:
             extra_problem = "extra_fields.json 不是合法 JSON：%s" % exc
     output_dir = state["output_dir"]
-    artifacts = []
-    if final:
-        artifacts = [st.show(os.path.join(output_dir, name)) for name in
-                     ("result.json", "bilingual.md", "glossary.tsv", "verification_report.md",
-                      "sentence_alignment.tsv")]
+    reports_dir = os.path.join(state["work_dir"], REPORTS_FOLDER)
+    # The output folder holds result.json alone (D14). What a person reads beside it goes to the work folder.
+    artifacts = [st.show(os.path.join(output_dir, "result.json"))] if final else []
+    reports = [st.show(os.path.join(reports_dir, name)) for name, _ in REPORT_FILES] if final else []
     source = state.get("source", {})
     sources = [{
         "file": source.get("name"), "type": source.get("type"), "pages": source.get("pages"),
@@ -363,7 +368,7 @@ def refresh(state, segments_data, final=False):
         "target_reason": state.get("target_reason"), "scope_text": state.get("scope", {}).get("text"),
         "glossary": entries, "uncertainty": uncertainty, "limits": limits,
         "dropped": segments_data.get("dropped", []), "sources": sources, "change_records": changes,
-        "handover": handover, "extra_fields": extra, "artifacts": artifacts,
+        "handover": handover, "extra_fields": extra, "artifacts": artifacts, "reports": reports,
         "elapsed": st.elapsed(state),
         "timing": {"elapsed_s": st.elapsed(state), "script_calls": state.get("calls", 0),
                    "note": "elapsed time counts from the first script call plus %d s for the steps before it"
@@ -372,15 +377,16 @@ def refresh(state, segments_data, final=False):
         "refused": state.get("refused"),
     }
     result, canon, contract = assemble.build_result(context)
-    assemble.write_json(os.path.join(output_dir, "result.json"), result)
+    assemble.write_result(os.path.join(output_dir, "result.json"), result)
     assemble.write_json(os.path.join(state["work_dir"], "verification.json"),
                         {"metrics": report["metrics"], "errors": canon["verification"]["errors"],
                          "needs_human_review": canon["verification"]["needs_human_review"]})
     if final:
-        st.write_text(os.path.join(output_dir, "bilingual.md"), canon["bilingual_text"])
-        st.write_text(os.path.join(output_dir, "glossary.tsv"), canon["glossary_text"])
-        st.write_text(os.path.join(output_dir, "sentence_alignment.tsv"), assemble.sentence_table(canon["pairs"]))
-        st.write_text(os.path.join(output_dir, "verification_report.md"),
+        st.write_text(os.path.join(reports_dir, "bilingual.md"), canon["bilingual_text"])
+        st.write_text(os.path.join(reports_dir, "glossary.tsv"), canon["glossary_text"])
+        st.write_text(os.path.join(reports_dir, "sentence_alignment.tsv"),
+                      assemble.sentence_table(segments, report["results"], canon["pairs"], state["target_lang"]))
+        st.write_text(os.path.join(reports_dir, "verification_report.md"),
                       assemble.verification_markdown(canon["status"], canon, context))
     return report, result, canon, contract, extra_problem
 
@@ -1060,13 +1066,13 @@ def cmd_finalize(args):
     status = canon["status"]
     out("[lt] finalize 完成。%s" % time_advice(state))
     out(canon["verification_text"])
-    out("输出文件：")
-    for name, note in (("result.json", "结构化结果（含 case_id 与全部契约字段）"),
-                       ("bilingual.md", "段落级双语对照，含译法依据与核验提示"),
-                       ("glossary.tsv", "锁定术语表与一致性统计"),
-                       ("sentence_alignment.tsv", "句级对齐表"),
-                       ("verification_report.md", "核验报告与人工确认清单")):
-        out("  %s — %s" % (st.show(os.path.join(state["output_dir"], name)), note))
+    result_path = os.path.join(state["output_dir"], "result.json")
+    out("输出文件（输出目录只放这一个）：")
+    out("  %s — 结构化结果（含 case_id 与全部契约字段），%.0f KB" % (
+        st.show(result_path), os.path.getsize(result_path) / 1000.0))
+    out("供人阅读的报告（在工作目录 %s，不属于提交产物）：" % st.show(os.path.join(state["work_dir"], REPORTS_FOLDER)))
+    for name, note in REPORT_FILES:
+        out("  %s — %s" % (name, note))
     if contract:
         unfilled = [item["field"] for item in contract if item["filled_by"] == "nobody"]
         unfilled += [member for item in contract for member in item.get("missing", [])]

@@ -165,6 +165,19 @@ class Run(object):
         write(os.path.join(self.work_dir, "state.json"), json.dumps(state, ensure_ascii=False))
 
 
+def source_numbers(sentence_map):
+    """The source sentence numbers a sentence map names: "1=1 2-3=2 4=-" names 1, 2, 3 and 4."""
+    numbers = []
+    for unit in sentence_map.split():
+        left = unit.split("=")[0]
+        if left == "-":
+            continue
+        for part in left.split(","):
+            low, _, high = part.partition("-")
+            numbers.extend(range(int(low), int(high or low) + 1))
+    return sorted(numbers)
+
+
 def introduction_ids(segments):
     """IDs of the translatable paragraphs from the heading Abstract up to the heading of section 2."""
     start = next(i for i, s in enumerate(segments) if s["kind"] == "heading" and s["text"].strip() == "Abstract")
@@ -320,10 +333,11 @@ class CleanRun(unittest.TestCase):
             if pair["kind"] != "paragraph":
                 continue
             self.assertIn("§", pair["location"])
+            # Every sentence of the source is named by its number, and none of its text is repeated.
             sentences = pair["sentences"]
-            covered = sorted(index for bead in sentences["alignment"] for index in bead[0])
-            self.assertEqual(covered, list(range(1, len(sentences["source"]) + 1)), pair["id"])
-            self.assertEqual(" ".join(sentences["source"]).replace(" ", ""), pair["source"].replace(" ", ""))
+            self.assertEqual(sentences["source"], len(by_id[pair["id"]]["sentences"]), pair["id"])
+            self.assertEqual(source_numbers(sentences["map"]), list(range(1, sentences["source"] + 1)), pair["id"])
+            self.assertEqual(sorted(sentences), ["confidence", "map", "source", "target"])
 
     def test_figure_text_inside_the_scope_stays_in_place_as_source(self):
         kept = [pair for pair in self.result["bilingual_alignment"] if pair["state"] == "kept_as_source"]
@@ -338,10 +352,8 @@ class CleanRun(unittest.TestCase):
         self.assertEqual([item["id"] for item in evidence], [pair["id"] for pair in pairs])
         for item, pair in zip(evidence, pairs):
             self.assertEqual((item["file"], item["page"], item["location"]), ("paper.pdf", pair["page"], pair["location"]))
-            # The excerpt is the start of the source paragraph, on one line and at most 120 characters long.
-            one_line = " ".join(pair["source"].split())
-            self.assertLessEqual(len(item["excerpt"]), 120)
-            self.assertTrue(one_line.startswith(item["excerpt"].rstrip("…")), item["id"])
+            # The source text of the paragraph is in the paragraph list. The evidence does not quote it again.
+            self.assertEqual(sorted(item), ["file", "id", "kind", "location", "page", "state"])
         source = self.result["sources"][0]
         self.assertEqual((source["file"], source["pages"], source["extraction"]["method"] is not None),
                          ("paper.pdf", 14, True))
@@ -349,13 +361,34 @@ class CleanRun(unittest.TestCase):
             import hashlib
             self.assertEqual(source["sha256"], hashlib.sha256(handle.read()).hexdigest())
 
-    def test_output_files_are_written(self):
+    def test_output_folder_holds_the_result_alone_and_the_reports_are_in_the_work_folder(self):
+        self.assertEqual(os.listdir(self.run_.output_dir), ["result.json"])
+        reports = os.path.join(self.run_.work_dir, "reports")
         for name in ("bilingual.md", "glossary.tsv", "sentence_alignment.tsv", "verification_report.md"):
-            self.assertGreater(os.path.getsize(os.path.join(self.run_.output_dir, name)), 200, name)
-        with open(os.path.join(self.run_.output_dir, "bilingual.md"), encoding="utf-8") as handle:
+            self.assertGreater(os.path.getsize(os.path.join(reports, name)), 200, name)
+        with open(os.path.join(reports, "bilingual.md"), encoding="utf-8") as handle:
             text = handle.read()
         for sid in self.expected_ids:
             self.assertIn("## %s " % sid, text)
+
+    def test_result_file_stays_close_to_the_texts_it_must_hold(self):
+        # The contract of this run asks for the translation as one text and again paragraph by paragraph,
+        # so the file must hold the source once and the translation twice. Before D14 it held every
+        # sentence a second time, an excerpt of every paragraph in the evidence, and indentation.
+        pairs = self.result["bilingual_alignment"]
+        must = sum(len(pair["source"].encode("utf-8")) for pair in pairs) + \
+            2 * sum(len(pair["translation"].encode("utf-8")) for pair in pairs)
+        size = os.path.getsize(os.path.join(self.run_.output_dir, "result.json"))
+        # Allowed beside the texts: a quarter for JSON escapes and separators, 400 bytes for each paragraph
+        # (ID, kind, place, state, terms, kept tokens, sentence numbers) and 8 KB for what does not grow
+        # with the paper (status, sources, glossary, verification, the record of the run).
+        # Measured on this run: 52883 bytes before D14, 31602 after, for 15760 bytes of text.
+        allowed = 1.25 * must + 400 * len(pairs) + 8000
+        self.assertLess(size, allowed, "result.json has %d bytes for %d bytes of text in %d paragraphs"
+                        % (size, must, len(pairs)))
+        with open(os.path.join(self.run_.output_dir, "result.json"), encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+        self.assertFalse([line for line in lines if line[:1] in (" ", "\t")])
 
 
 @unittest.skipUnless(PDF_READY, "no tool on this machine reads the text layer of a PDF")
@@ -539,8 +572,9 @@ class BudgetAndRecovery(unittest.TestCase):
         self.assertIn("未译段落", detail["handover"])
         self.assertGreater(self.result["skill_output"]["timing"]["elapsed_s"], 700)
         self.assertIn("人工接管位置", self.finalize["text"])
+        self.assertEqual(os.listdir(self.run_.output_dir), ["result.json"])
         for name in ("bilingual.md", "verification_report.md"):
-            self.assertTrue(os.path.isfile(os.path.join(self.run_.output_dir, name)), name)
+            self.assertTrue(os.path.isfile(os.path.join(self.run_.work_dir, "reports", name)), name)
 
 
 @unittest.skipUnless(PDF_READY, "no tool on this machine reads the text layer of a PDF")

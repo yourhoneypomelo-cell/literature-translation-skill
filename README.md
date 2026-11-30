@@ -49,7 +49,7 @@ python3 weekly-skill/scripts/lt.py next --work .tmp/work
 # 4. 核验，按提示修正
 python3 weekly-skill/scripts/lt.py check --work .tmp/work
 
-# 5. 生成 result.json、双语对照、术语表、句级对齐和核验报告
+# 5. 生成结果：.tmp/out/result.json；双语对照、术语表、句级对齐和核验报告在 .tmp/work/reports/
 python3 weekly-skill/scripts/lt.py finalize --work .tmp/work
 ```
 
@@ -72,11 +72,11 @@ python -B ops/check_submission.py
 [`weekly-skill/eval/EVALUATION.md`](weekly-skill/eval/EVALUATION.md) 记录了一组对比试验：
 同一个 Agent（DeepSeek Harness）装与不装本 Skill，各自完成两篇论文的翻译任务，预算为 900 秒和 64 次模型请求。
 
-在 160 段的全文案例上，装 Skill 的两次运行都在预算内完成，160 段全部有译文；
+在 160 段的全文案例上，装 Skill 的三次运行都在预算内完成，160 段全部有译文；
 不装 Skill 的一次在第 64 次请求时被终止，输出目录里没有 `result.json`。
 在 21 段的章节案例上，两种条件都交出了结果，不装 Skill 的那次用了 61 次请求并且缺 `case_id`。
 
-这是作者在自己机器上做的试验，每种条件只有 1 到 2 次运行，不是平台的评测结果。度量方法和局限写在该文件里。
+这是作者在自己机器上做的试验，每种条件只有 1 到 3 次运行，不是平台的评测结果。度量方法和局限写在该文件里。
 
 ## 许可
 

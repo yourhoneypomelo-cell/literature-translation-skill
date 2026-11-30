@@ -54,7 +54,7 @@ weekly-skill/
 │       ├── align.py             句级对齐
 │       ├── verify.py            核验与指标
 │       ├── case.py              case.json、task.md、输出契约、材料发现
-│       ├── assemble.py          result.json 与各报告
+│       ├── assemble.py          result.json 与供人阅读的报告
 │       └── state.py             目录、状态、译文文件
 ├── references/                  规则与约定（按需阅读）
 ├── resources/seed_glossary.txt  可复用的通用科研术语表（制表符分隔的文本）
@@ -74,6 +74,8 @@ weekly-skill/
 | 认识新的小标题或参考文献标题 | `scripts/ltlib/segment.py` 的 `HEADING_NAME_RE`、`REFERENCES_RE` |
 | 认识新的契约字段名 | `scripts/ltlib/assemble.py` 的 `FIELD_RULES` |
 | 调整每批字数 | `prepare --batch-chars N`，或 `lt.py` 的 `DEFAULT_BATCH_CHARS` |
+| 调整 `result.json` 的写法 | `assemble.py` 的 `result_text`（换行与缩进）、`build_pairs`（每个段落对带哪些键） |
+| 把报告写到别处 | `lt.py` 的 `REPORTS_FOLDER`、`REPORT_FILES` |
 | 调整时间提示 | `scripts/ltlib/state.py` 的 `SOFT_STOP_SECONDS`、`HARD_STOP_SECONDS` |
 | 支持新的材料格式 | 在 `extract.py` 增加一个返回段落块列表的函数，并在 `extract_document` 中登记 |
 
@@ -92,6 +94,7 @@ python -B -m unittest discover -s tests -t .
 | 版本 | 内容 |
 | --- | --- |
 | 1.0.0 | 首个版本：分段编号、术语锁定与回填、分批翻译、保留项核验、句级对齐、契约驱动的结果组装 |
+| 1.1.0 | 输出变小：输出目录只写 `result.json`，四份报告改写到工作目录的 `reports/`；`result.json` 不缩进，句级对齐只记句号，定位不再摘抄原文，主结果不再把全文译文和段落对各写一遍。读取 1.0.0 结果的程序需要改两处：`sentences` 由句子列表变为句数和 `map`，`basis.terms` 由对象变为 `原文 → 译名` 的字符串、`basis.protected_tokens` 变为 `basis.protected` |
 
 ## 许可
 

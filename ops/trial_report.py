@@ -22,6 +22,7 @@ Usage:
                                              put the tables into a document, between its marker lines
 
 Prints TRIALS_COMPARED when every case under ops/trial_cases has a measured run of both arms.
+With --require-skill 1.1.0 every case also needs a finished run of the Skill at that version.
 """
 import argparse
 import datetime
@@ -49,6 +50,7 @@ from ltlib import invariants, terms  # noqa: E402
 # on 2026-11-30. Peak hours are Monday to Friday 9:00-12:00 and 14:00-18:00 Beijing time.
 PRICES = {"off_peak": {"miss": 1.0, "hit": 0.02, "out": 4.0}, "peak": {"miss": 2.0, "hit": 0.04, "out": 8.0}}
 STRICT_KINDS = ("number", "citation", "ref", "formula", "link")
+REQUEST_BUDGET, SECOND_BUDGET = 64, 900   # the budget of one run on the platform
 COVER = 0.6
 CJK = re.compile(r"[\u4e00-\u9fff]")
 TARGET_FIELD = re.compile(r"transl|target|(?:^|_)zh(?:$|_)|chinese|\u8bd1", re.I)
@@ -358,6 +360,14 @@ def examine(folder, references):
             row["result"] = "valid JSON"
         except ValueError:
             row["result"] = "not valid JSON"
+    # What the run left in its output folder: the grader of the platform has to take all of it in.
+    written = []
+    for parent, _, names in os.walk(os.path.join(folder, "output")):
+        written.extend(os.path.getsize(os.path.join(parent, name)) for name in names)
+    row["output_files"], row["output_bytes"] = len(written), sum(written)
+    row["result_bytes"] = os.path.getsize(path) if os.path.isfile(path) else None
+    made_by = (result.get("skill_output") or {}).get("skill") if isinstance(result, dict) else None
+    row["skill_number"] = made_by.get("version") if isinstance(made_by, dict) else None
     row["contract"] = contract_check(ref, result)
     row["status"] = result.get("status") if isinstance(result, dict) else None
     if isinstance(row["status"], (dict, list)):
@@ -397,6 +407,7 @@ def rate(part, whole):
 TEXT = {
     "en": {
         "version": "Skill version (first 8 digits of its SHA-256)", "no_skill": "no Skill installed",
+        "written": "output folder: files, bytes; of them result.json", "written_value": "%d, %d; %s",
         "started": "started (UTC)", "ended": "how the run ended", "seconds": "seconds",
         "load": "processor load of the machine at start and end, %", "not_recorded": "not recorded",
         "and": "%s and %s", "requests": "model requests",
@@ -420,6 +431,7 @@ TEXT = {
     },
     "zh": {
         "version": "Skill 版本（SHA-256 前 8 位）", "no_skill": "未装 Skill",
+        "written": "输出目录：文件数，总字节数；其中 result.json", "written_value": "%d，%d；%s",
         "started": "开始时间（UTC）", "ended": "结束方式", "seconds": "用时（秒）",
         "load": "开始与结束时本机处理器负载（%）", "not_recorded": "未记录",
         "and": "%s 和 %s", "requests": "模型请求次数",
@@ -468,8 +480,11 @@ def lines_for(row, lang):
     m = row["measure"]
     usage = row["usage"]
     load = row["load"]
+    version = row["skill_version"] or t["no_skill"]
+    if row["skill_version"] and row["skill_number"]:
+        version = "%s (%s)" % (row["skill_number"], row["skill_version"])
     return [
-        (t["version"], row["skill_version"] or t["no_skill"]),
+        (t["version"], version),
         (t["started"], (row["started_at"] or "?")[:19]),
         (t["ended"], phrase(row["stop"] or "?", lang)),
         (t["seconds"], "%s" % row["seconds"]),
@@ -481,6 +496,9 @@ def lines_for(row, lang):
         (t["cost"], t["cost_value"] % (row["cost"], t.get(row["tariff"], "?"))),
         (t["tool_errors"], "%s" % row["tool_errors"]),
         (t["result"], t[row["result"]]),
+        (t["written"], t["written_value"] % (
+            row["output_files"], row["output_bytes"],
+            row["result_bytes"] if row["result_bytes"] is not None else t["none"])),
         (t["contract"], "%d/%d, %s" % (
             row["contract"]["filled"], row["contract"]["fields"], t["yes"] if row["contract"]["case_id"] else t["no"])),
         (t["status"], "%s" % (row["status"] if row["status"] is not None else t["none"])),
@@ -524,6 +542,10 @@ def main():
     parser.add_argument("--write", metavar="FILE", help="put the Markdown tables into this document, between "
                                                         "the lines %s and %s" % (MARK_START, MARK_END))
     parser.add_argument("--detail", action="store_true", help="list the reference paragraphs each run left out")
+    parser.add_argument("--require-skill", metavar="VERSION",
+                        help="also require, for every case, a run of the Skill at this version that the agent "
+                             "ended itself within %d requests and %d seconds with a valid result.json"
+                             % (REQUEST_BUDGET, SECOND_BUDGET))
     args = parser.parse_args()
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -547,6 +569,11 @@ def main():
         for arm in ("skill", "baseline"):
             if not any(r["arm"] == arm for r in shown):
                 missing.append("%s has no %s run" % (case, arm))
+        if args.require_skill and not any(
+                r["arm"] == "skill" and r["skill_number"] == args.require_skill and r["result"] == "valid JSON"
+                and r["stop"] == "agent finished" and (r["requests"] or 0) <= REQUEST_BUDGET
+                and (r["seconds"] or 0) <= SECOND_BUDGET for r in shown):
+            missing.append("%s has no finished run of the Skill at version %s" % (case, args.require_skill))
         if not shown:
             continue
         ref = references[case]

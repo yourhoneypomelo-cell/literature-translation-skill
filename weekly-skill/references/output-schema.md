@@ -19,6 +19,20 @@ result.json
 `case_id`、`status`、`sources`、`uncertainty`、`change_records` 无论契约是否列出都会写入。
 Agent 在 `extra_fields.json` 中给出的契约之外的字段也写在顶层。
 
+## 写法：紧凑，每段文字只写一次
+
+输出目录 `/app/output` 里只有 `result.json` 这一个文件。供人阅读的报告写在工作目录的 `reports/` 下
+（见“供人阅读的报告”），不占输出目录。
+
+- **不缩进**。顶层每个字段占一行，较长的列表每个条目占一行，所以一个段落的记录就是一行，仍可用按行的工具查找。
+- **原文和译文各写一次**。段落对里有原文和译文；句级对齐只写句号，不重抄句子；定位只写位置，不摘抄原文。
+- **同一份内容不给两个名字**。契约没有点名要“全文译文”时，译文只出现在段落对里；
+  契约字段已经装了段落对、术语表或核验结果时，`skill_output` 里只写一句指向。
+- 只有契约同时点名两种形式时才会重复，例如既要字符串的全文译文、又要段落对列表。
+
+实测（同一批译文，1.0.0 与 1.1.0 各组装一次）：整篇论文 160 段的 `result.json` 由 566 KB 降到 362 KB，
+输出目录由 5 个文件 882 KB 降到 1 个文件 362 KB；21 段的节选由 85 KB 降到 51 KB。
+
 ## 契约是怎么读的
 
 脚本在 `case.json` 中查找名为 `output_contract`、`output_schema`、`required_fields`、`expected_output`
@@ -55,8 +69,8 @@ Agent 在 `extra_fields.json` 中给出的契约之外的字段也写在顶层�
 | 含 `uncertain`、`unresolved`、`needs_review`、`open_issues`、不确定、存疑、待确认，或就是 `issues`、`warnings` | 不确定项 |
 | 含 `verif`、`check`、`qa`、`quality`、`validation`、核验、校验、自检 | 核验结果 |
 | 含 `bilingual`、`align`、`parallel`、对照、双语、段落，或以 `pairs`、`segments`、`paragraphs` 结尾 | 段落对列表 |
-| 含 `translat`、译文、翻译、`target_text` | 全文译文；类型为数组时给段落对列表，为对象时两者都给 |
-| 含 `evidence`、`locat`、`anchor`、证据、定位、依据 | 逐段的原文定位：段号、文件、页码、所属小标题、原文开头 |
+| 含 `translat`、译文、翻译、`target_text` | 全文译文；类型为数组时给段落对列表，为对象时给 `{"paragraphs": 段落对列表}` |
+| 含 `evidence`、`locat`、`anchor`、证据、定位、依据 | 逐段的原文定位：段号、文件、页码、所属小标题、类型、状态 |
 | 以 `source(s)` 结尾，或含 `provenance`、来源、出处 | 来源文件与抽取方式 |
 | 含 `change`、`revision`、`history`、`modif`、修改、变更、修订 | 修改记录 |
 | 含 `limit`、`caveat`、`boundar`、`known_issues`、限制、边界、局限 | 限制清单 |
@@ -67,11 +81,11 @@ Agent 在 `extra_fields.json` 中给出的契约之外的字段也写在顶层�
 | 含 `caption`、`figure`、`table`、题注、图表 | 图表题注与表格的原文和译文 |
 | 含 `lang`、语言 | 源语言与目标语言；名字里有 `target` 或 `source` 时只给那一个 |
 | `title`、标题 | 标题的原文和译文 |
-| 含 `artifact`、`attachment`、`output_files`、产物、文件，或以 `files` 结尾 | 输出文件路径 |
+| 含 `artifact`、`attachment`、`output_files`、产物、文件，或以 `files` 结尾 | `result.json` 与各报告的路径 |
 | 含 `elapsed`、`duration`、`runtime`、耗时 | 用时（秒） |
 | 含 `method`、`workflow`、`approach`、方法、流程 | 方法说明 |
 | `notes`、`run_summary`、含 `remark`、`comment`、备注、说明 | 一句话运行摘要 |
-| `result`、`answer`、`output`、`deliverable`、`main_result`、`final_answer`、结果、答案、输出、主要结果 | 主结果：全文译文、段落对列表、术语表和核验摘要 |
+| `result`、`answer`、`output`、`deliverable`、`main_result`、`final_answer`、结果、答案、输出、主要结果 | 主结果：段落对列表（原文与译文）、术语表和核验摘要 |
 
 三点约定：
 
@@ -107,7 +121,7 @@ Agent 在 `extra_fields.json` 中给出的契约之外的字段也写在顶层�
 | --- | --- |
 | 段落对 | `id`、`para_id`、`index`、段号；`source`、`src`、`original`、原文；`target`、`tgt`、`translation`、译文；`page`；`location`；`note`、`basis`、依据；`sentences`；`terms`；`checks`；`confidence`；`kind`；`state` |
 | 术语 | `term`、`source`、原文；`target`、`translation`、译名；`note`；`avoid`；`count`；`origin` |
-| 定位 | `id`、`para_id`；`file`；`page`；`location`、`section`；`quote`、`excerpt`、`text` |
+| 定位 | `id`、`para_id`；`file`；`page`；`location`、`section`；`quote`、`excerpt`、`text`（契约点名这类键时才摘抄原文开头，至多 120 字符） |
 | 不确定项 | `id`、`paragraph`；`type`；`text`、`message`、`description` |
 | 修改记录 | `time`；`action`、`type`；`detail`、`description`、`change` |
 
@@ -156,18 +170,19 @@ Agent 在 `extra_fields.json` 中给出的契约之外的字段也写在顶层�
   "source": "原文……",
   "translation": "译文……",
   "basis": {
-    "terms": [{"source": "retrieved context", "target": "检索上下文", "origin": "agent", "state": "ok"}],
-    "protected_tokens": {"kept": 11, "total": 11, "items": ["Lewis et al., 2020", "…"]},
+    "terms": ["retrieved context → 检索上下文"],
+    "protected": "11/11: Lewis et al., 2020 · …",
     "translator_notes": ["…"],
     "source_joined": ["原文此段跨第 2 页至第 3 页，已接续为一段"]
   },
-  "sentences": {"source": ["…"], "target": ["…"], "alignment": [[[1], [1]]], "confidence": "high"},
+  "sentences": {"source": 4, "target": 3, "map": "1=1 2-3=2 4=3", "confidence": "high"},
   "checks": [{"level": "warn", "kind": "logic", "message": "…"}],
   "flags": ["joined_across_pages"]
 }
 ```
 
-`state`、`kind`、`flags` 的取值见 `alignment-conventions.md`。保留原文的段带 `reason`。
+在文件里一个段落对占一行。`state`、`kind`、`flags` 的取值和 `basis`、`sentences` 的读法见
+`alignment-conventions.md`。保留原文的段带 `reason`。
 
 ## 术语表条目
 
@@ -235,13 +250,17 @@ Agent 在 `extra_fields.json` 中给出的契约之外的字段也写在顶层�
 | `paragraphs`、`glossary`、`verification` | 契约没有对应字段时，完整内容放在这里；已有对应字段时这里只写指向 |
 | `metrics` | 指标 |
 | `timing` | 用时和脚本调用次数 |
-| `files` | 输出文件路径 |
+| `files` | 输出目录中的文件，即 `result.json` 的路径 |
+| `reports` | 工作目录 `reports/` 下各报告的路径 |
 
-## 其他输出文件
+## 供人阅读的报告
+
+`finalize` 把它们写在工作目录的 `reports/` 下（默认 `/app/work/reports/`），不写进输出目录。
+内容与 `result.json` 一致，只是换成便于人读的形式；需要随结果一起交付时自行复制。
 
 | 文件 | 内容 |
 | --- | --- |
 | `bilingual.md` | 逐段的原文、译文、术语、保留项、译注和核验提示 |
 | `glossary.tsv` | 术语表与一致性统计 |
-| `sentence_alignment.tsv` | 段号、原文句号、译文句号、置信度、原文句、译文句 |
+| `sentence_alignment.tsv` | 段号、原文句号、译文句号、置信度、原文句、译文句（句子原文只在这里列出） |
 | `verification_report.md` | 指标表、未解决错误、人工确认清单、不确定项、剔除内容、修改记录 |

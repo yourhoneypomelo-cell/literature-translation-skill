@@ -18,9 +18,8 @@ HONESTY_FIELDS = ("status", "sources", "uncertainty", "change_records")
 def canon_stub(state="success"):
     pairs = [{"id": "P001", "kind": "paragraph", "state": "translated", "source": "A.", "translation": "甲。",
               "location": "p.1", "page": 1,
-              "basis": {"terms": [{"source": "band gap", "target": "带隙", "origin": "agent", "state": "ok"}],
-                        "translator_notes": ["it 指催化剂"]},
-              "sentences": {"source": ["A."], "target": ["甲。"], "alignment": [[[1], [1]]], "confidence": "high"}}]
+              "basis": {"terms": ["band gap → 带隙"], "translator_notes": ["it 指催化剂"]},
+              "sentences": {"source": 1, "target": 1, "map": "1=1", "confidence": "high"}}]
     glossary = [{"source": "band gap", "target": "带隙", "origin": "agent", "note": "", "avoid": [],
                  "source_occurrences": 2, "paragraphs": 1, "paragraphs_consistent": 1, "backfilled": 0,
                  "first_paragraph": "P001"}]
@@ -36,9 +35,8 @@ def canon_stub(state="success"):
         "formulas": [], "citations": [], "references": [], "captions": [],
         "languages": {"source": "en", "target": "zh"}, "title": None, "artifacts": [], "elapsed": 10,
         "method": "m", "notes": "n",
-        "evidence": evidence, "evidence_text": "P001 | paper.pdf | p.1 | A.",
-        "main_result": {"translation": "甲。", "bilingual_paragraphs": pairs, "glossary": glossary,
-                        "verification_summary": "ok"},
+        "evidence": evidence, "evidence_text": "P001 | paper.pdf | p.1",
+        "main_result": {"bilingual_paragraphs": pairs, "glossary": glossary, "verification_summary": "ok"},
     }
 
 
@@ -85,9 +83,11 @@ class ContractMapping(unittest.TestCase):
         values, report = self.fill(names)
         for name in names:
             self.assertEqual(report[name]["provider"], "main_result", name)
-            self.assertEqual(values[name]["translation"], "甲。", name)
             self.assertEqual(values[name]["bilingual_paragraphs"][0]["id"], "P001", name)
             self.assertEqual(values[name]["glossary"][0]["target"], "带隙", name)
+            # The translation is written once, paragraph by paragraph, and not a second time as one text.
+            self.assertEqual(values[name]["bilingual_paragraphs"][0]["translation"], "甲。", name)
+            self.assertNotIn("translation", values[name], name)
 
     def test_generic_main_result_takes_the_type_the_contract_asks_for(self):
         values, _ = self.fill({"result": "string", "answer": "array", "output": "object"})
@@ -106,15 +106,23 @@ class ContractMapping(unittest.TestCase):
         values, report = self.fill(["evidence", "source_locations", "证据定位", "sources", "来源"])
         for name in ("evidence", "source_locations", "证据定位"):
             self.assertEqual(report[name]["provider"], "evidence", name)
+            # Where the paragraph sits. Its text is in the paragraph list and is not quoted a second time.
             self.assertEqual(values[name][0], {"id": "P001", "file": "paper.pdf", "page": 1, "location": "p.1",
-                                               "kind": "paragraph", "state": "translated", "excerpt": "A."})
+                                               "kind": "paragraph", "state": "translated"})
         for name in ("sources", "来源"):
             self.assertEqual(report[name]["provider"], "sources", name)
             self.assertEqual(values[name], [{"file": "paper.pdf"}])
         as_object, _ = self.fill({"evidence": "object", "locations": "string"})
         self.assertEqual(as_object["evidence"]["files"], [{"file": "paper.pdf"}])
-        self.assertEqual(as_object["evidence"]["paragraphs"][0]["id"], "P001")
-        self.assertEqual(as_object["locations"], "P001 | paper.pdf | p.1 | A.")
+        self.assertEqual(as_object["evidence"]["paragraphs"][0],
+                         {"id": "P001", "file": "paper.pdf", "page": 1, "location": "p.1", "kind": "paragraph",
+                          "state": "translated"})
+        self.assertEqual(as_object["locations"], "P001 | paper.pdf | p.1")
+
+    def test_evidence_quotes_the_source_when_the_contract_names_a_key_for_the_quote(self):
+        item = self.fill({"evidence": [{"para_id": "", "page": 0, "quote": ""}]})[0]["evidence"][0]
+        self.assertEqual((item["para_id"], item["page"], item["quote"]), ("P001", 1, "A."))
+        self.assertNotIn("excerpt", item)
 
     def test_status_uses_the_words_the_contract_lists(self):
         listed = {"status": {"type": "string", "enum": ["completed", "partial", "unable_to_judge", "refused"]}}
@@ -151,7 +159,7 @@ class ContractMapping(unittest.TestCase):
         self.assertEqual(list(item)[:7], ["para_id", "source_text", "target_text", "source_page", "translation_note",
                                           "confidence", "reviewer"])
         self.assertEqual((item["kind"], item["location"], item["state"]), ("paragraph", "p.1", "translated"))
-        self.assertEqual(item["sentences"]["alignment"], [[[1], [1]]])
+        self.assertEqual(item["sentences"]["map"], "1=1")
 
     def test_item_keys_given_in_a_json_schema_or_in_a_description(self):
         schema = {"type": "object", "properties": {"pairs": {"type": "array", "items": {
@@ -216,7 +224,7 @@ class ContractMapping(unittest.TestCase):
         self.assertIsNone(answer["summary"])
         self.assertEqual(report["answer"]["missing"], ["answer.summary"])
         self.assertNotIn("bilingual_paragraphs", answer)
-        self.assertEqual(answer["translation"], "甲。")
+        self.assertNotIn("translation", answer)
 
     def test_fields_are_filled_by_meaning_of_their_names(self):
         values, report = self.fill(["translated_text", "aligned_pairs", "term_table", "self_check",
@@ -245,6 +253,19 @@ class ContractMapping(unittest.TestCase):
         self.assertEqual(values["glossary"], {"band gap": "带隙"})
         self.assertTrue(values["bilingual"].startswith("# 双语对照"))
 
+    def test_a_translation_field_of_type_object_holds_the_paragraphs_once(self):
+        values, report = self.fill({"translation": "object"})
+        self.assertEqual(values["translation"]["paragraphs"][0]["translation"], "甲。")
+        self.assertNotIn("full_text", values["translation"])
+        self.assertEqual(report["translation"]["carries"], ["pairs"])
+
+    def test_the_bilingual_text_counts_as_the_paragraph_list(self):
+        # A field that holds the bilingual text holds every paragraph with its source. The list of
+        # paragraphs is then not written a second time under skill_output.
+        _, report = self.fill({"bilingual": "string", "result": "string"})
+        self.assertEqual(report["bilingual"]["carries"], ["pairs"])
+        self.assertEqual(report["result"]["carries"], ["pairs"])
+
     def test_unknown_field_is_kept_and_reported(self):
         values, report = self.fill(["translation", "answer_summary"])
         self.assertEqual(values["answer_summary"]["status"], "not_provided")
@@ -254,6 +275,39 @@ class ContractMapping(unittest.TestCase):
         values, report = self.fill(["translation", "answer_summary"], {"answer_summary": "本文提出……"})
         self.assertEqual(values["answer_summary"], "本文提出……")
         self.assertEqual(report["answer_summary"]["filled_by"], "agent")
+
+
+class CompactText(unittest.TestCase):
+    """How result.json is written (D14): no indentation, and sentence numbers instead of sentence texts."""
+
+    def test_sentence_map_pairs_numbers_of_source_and_target_sentences(self):
+        beads = [{"src": [1], "tgt": [1]}, {"src": [2, 3], "tgt": [2]}, {"src": [4], "tgt": []},
+                 {"src": [], "tgt": [3]}, {"src": [5], "tgt": [4, 5, 6]}]
+        self.assertEqual(assemble.sentence_map(beads), "1=1 2-3=2 4=- -=3 5=4-6")
+        self.assertEqual(assemble.sentence_map([]), "")
+
+    def test_result_text_has_no_indentation_and_one_line_per_field_and_per_list_item(self):
+        pairs = [{"id": "P%03d" % number, "source": "Source sentence number %d of the paper." % number,
+                  "translation": "论文的第 %d 句译文。" % number, "basis": {"terms": ["a → 甲"]}} for number in range(1, 5)]
+        value = {"case_id": "c1", "status": "success", "bilingual": pairs, "small": [1, 2, 3],
+                 "result": {"paragraphs": pairs, "summary": "ok"}}
+        text = assemble.result_text(value)
+        self.assertEqual(json.loads(text), value)
+        lines = text.splitlines()
+        self.assertFalse([line for line in lines if line[:1] in (" ", "\t")])
+        # No space after a comma or a colon between two values; the test texts hold neither.
+        self.assertNotIn(", ", text)
+        self.assertNotIn('": ', text)
+        self.assertIn('"case_id":"c1",', lines)
+        self.assertIn('"small":[1,2,3],', lines)
+        # Each paragraph is one line, wherever its list sits, so that a line-based tool can find it.
+        self.assertEqual(len([line for line in lines if line.startswith('{"id":"P')]), 8)
+        self.assertTrue(text.endswith("}\n"))
+
+    def test_result_text_of_values_that_are_not_objects(self):
+        self.assertEqual(assemble.result_text({}), "{}\n")
+        self.assertEqual(json.loads(assemble.result_text({"a": {"b": {"c": [{"d": "深层"}]}}})),
+                         {"a": {"b": {"c": [{"d": "深层"}]}}})
 
 
 class Status(unittest.TestCase):
@@ -379,6 +433,8 @@ class FullRun(unittest.TestCase):
         cls.check_two = step("check")
         cls.finalize = step("finalize")
         cls.result = read_json(os.path.join(cls.output_dir, "result.json"))
+        with open(os.path.join(cls.output_dir, "result.json"), encoding="utf-8") as handle:
+            cls.raw = handle.read()
 
     def test_every_command_succeeds(self):
         for args, code, text in self.log:
@@ -445,13 +501,32 @@ class FullRun(unittest.TestCase):
         abstract = next(p for p in pairs.values() if p["source"].startswith("Graphene oxide (GO)"))
         self.assertEqual(abstract["state"], "translated")
         self.assertIn("§", abstract["location"])
-        self.assertEqual(len(abstract["sentences"]["source"]), 3)
-        self.assertEqual(abstract["sentences"]["alignment"], [[[1], [1]], [[2], [2]], [[3], [3]]])
-        self.assertEqual(abstract["basis"]["terms"][0]["target"], "氧化石墨烯")
-        self.assertEqual(abstract["basis"]["protected_tokens"]["kept"], abstract["basis"]["protected_tokens"]["total"])
+        # Sentences are named by their numbers within the paragraph: three of the source, three of the target.
+        self.assertEqual(abstract["sentences"], {"source": 3, "target": 3, "map": "1=1 2=2 3=3",
+                                                 "confidence": abstract["sentences"]["confidence"]})
+        self.assertIn(abstract["sentences"]["confidence"], ("high", "medium"))
+        self.assertEqual(abstract["basis"]["terms"][0], "graphene oxide → 氧化石墨烯")
+        kept, total = abstract["basis"]["protected"].split(":")[0].split("/")
+        self.assertEqual(kept, total)
+        self.assertGreaterEqual(int(total), 4)
+        self.assertIn("97.3%", abstract["basis"]["protected"])
         formula = next(p for p in pairs.values() if p["kind"] == "formula")
         self.assertEqual(formula["state"], "kept_as_source")
         self.assertEqual(formula["translation"], formula["source"])
+
+    def test_result_file_has_no_indentation_and_one_line_per_paragraph(self):
+        lines = self.raw.splitlines()
+        self.assertFalse([line for line in lines if line[:1] in (" ", "\t")])
+        # The record of a paragraph: it starts with the ID and holds the source text.
+        self.assertEqual(len([line for line in lines if line.startswith('{"id":"P') and '"source":"' in line]),
+                         len(self.result["bilingual_alignment"]))
+        self.assertTrue(any(line.startswith('"case_id":"unit-case-01"') for line in lines))
+
+    def test_no_sentence_of_the_source_is_written_twice(self):
+        # Before D14 every source sentence stood in the paragraph and again in its sentence list.
+        for sentence in ("Graphene oxide (GO) membranes reject 97.3% of NaCl at 5 bar [1, 2].",
+                         "Water scarcity affects more than 2 billion people [3]."):
+            self.assertEqual(self.raw.count(sentence), 1, sentence)
 
     def test_glossary_reports_origin_and_consistency(self):
         glossary = {g["source"]: g for g in self.result["glossary"]}
@@ -474,15 +549,34 @@ class FullRun(unittest.TestCase):
         self.assertEqual(self.result["sources"][0]["file"], "paper.md")
         self.assertEqual(len(self.result["sources"][0]["sha256"]), 64)
 
-    def test_output_files(self):
-        for name in ("bilingual.md", "glossary.tsv", "sentence_alignment.tsv", "verification_report.md"):
-            path = os.path.join(self.output_dir, name)
-            self.assertTrue(os.path.isfile(path), name)
-            self.assertGreater(os.path.getsize(path), 50, name)
-        with open(os.path.join(self.output_dir, "bilingual.md"), encoding="utf-8") as handle:
+    def test_output_folder_holds_the_result_alone(self):
+        self.assertEqual(os.listdir(self.output_dir), ["result.json"])
+        self.assertEqual(self.result["skill_output"]["files"], [self.output_dir.replace("\\", "/") + "/result.json"])
+
+    def test_reports_for_a_reader_are_written_to_the_work_folder(self):
+        folder = os.path.join(self.work_dir, "reports")
+        self.assertEqual(sorted(os.listdir(folder)),
+                         ["bilingual.md", "glossary.tsv", "sentence_alignment.tsv", "verification_report.md"])
+        for name in os.listdir(folder):
+            self.assertGreater(os.path.getsize(os.path.join(folder, name)), 50, name)
+        with open(os.path.join(folder, "bilingual.md"), encoding="utf-8") as handle:
             text = handle.read()
         self.assertIn("**原文** Graphene oxide (GO)", text)
         self.assertIn("**译文** 氧化石墨烯", text)
+        self.assertIn("术语：graphene oxide → 氧化石墨烯", text)
+        self.assertIn("保留项 ", text)
+        # The table of sentences is where the sentence texts are: one row for each aligned unit.
+        with open(os.path.join(folder, "sentence_alignment.tsv"), encoding="utf-8") as handle:
+            rows = [line.split("\t") for line in handle.read().splitlines()]
+        self.assertEqual(rows[0], ["id", "source_sentences", "target_sentences", "confidence", "source_text",
+                                   "target_text"])
+        first = next(row for row in rows if row[4].startswith("Graphene oxide (GO) membranes reject"))
+        self.assertEqual((first[1], first[2]), ("1", "1"))
+        self.assertTrue(first[5].startswith("氧化石墨烯"))
+        reports = self.result["skill_output"]["reports"]
+        self.assertEqual(sorted(os.path.basename(path) for path in reports), sorted(os.listdir(folder)))
+        self.assertIn("reports", self.finalize[1])
+        self.assertIn("bilingual.md", self.finalize[1])
 
 
 class GenericContract(unittest.TestCase):
@@ -508,6 +602,8 @@ class GenericContract(unittest.TestCase):
              "case_id": "someone-else", "skill_output": "overwritten"}, ensure_ascii=False))
         cls.finalize = run_lt(["finalize"], *dirs)
         cls.result = read_json(os.path.join(cls.output_dir, "result.json"))
+        with open(os.path.join(cls.output_dir, "result.json"), encoding="utf-8") as handle:
+            cls.raw = handle.read()
 
     def test_every_contract_field_is_there_from_the_first_command_on(self):
         self.assertEqual(self.prepare[0], 0, self.prepare[1])
@@ -517,23 +613,33 @@ class GenericContract(unittest.TestCase):
         self.assertIn("result → 脚本自动填充（main_result）", self.prepare[1].replace("  ", " "))
         self.assertIn("\"reviewer_note\"", self.prepare[1])
 
-    def test_main_result_holds_the_translation_the_pairs_and_the_glossary(self):
+    def test_main_result_holds_the_pairs_and_the_glossary(self):
         main = self.result["result"]
-        self.assertIn("氧化石墨烯", main["translation"])
         states = {pair["state"] for pair in main["bilingual_paragraphs"]}
         self.assertEqual(states, {"translated", "kept_as_source"})
         self.assertEqual(main["glossary"][0]["target"], "氧化石墨烯")
         self.assertIn("段落覆盖", main["verification_summary"])
         self.assertIsInstance(self.result["skill_output"]["paragraphs"], str)
 
+    def test_each_text_is_written_once(self):
+        # The main result is the list of paragraphs. The translation is not repeated as one text beside it,
+        # and neither the evidence nor a sentence list quotes the source a second time.
+        self.assertNotIn("translation", self.result["result"])
+        abstract = next(pair for pair in self.result["result"]["bilingual_paragraphs"]
+                        if pair["source"].startswith("Graphene oxide (GO)"))
+        for text in (abstract["translation"], "Graphene oxide (GO) membranes reject 97.3% of NaCl at 5 bar [1, 2].",
+                     "Graphene oxide (GO) membranes reject"):
+            self.assertEqual(self.raw.count(json.dumps(text, ensure_ascii=False)[1:-1]), 1, text)
+
     def test_evidence_points_each_paragraph_back_to_the_source(self):
         evidence = self.result["evidence"]
-        ids = [pair["id"] for pair in self.result["result"]["bilingual_paragraphs"]]
-        self.assertEqual([item["id"] for item in evidence], ids)
-        abstract = next(item for item in evidence if item["excerpt"].startswith("Graphene oxide (GO)"))
+        pairs = self.result["result"]["bilingual_paragraphs"]
+        self.assertEqual([item["id"] for item in evidence], [pair["id"] for pair in pairs])
+        abstract_id = next(pair["id"] for pair in pairs if pair["source"].startswith("Graphene oxide (GO)"))
+        abstract = next(item for item in evidence if item["id"] == abstract_id)
         self.assertEqual((abstract["file"], abstract["kind"], abstract["state"]), ("paper.md", "paragraph", "translated"))
         self.assertIn("§", abstract["location"])
-        self.assertLessEqual(len(abstract["excerpt"]), 121)
+        self.assertEqual(sorted(abstract), ["file", "id", "kind", "location", "page", "state"])
 
     def test_status_sources_uncertainty_and_change_records(self):
         self.assertEqual(self.result["status"]["state"], "success")

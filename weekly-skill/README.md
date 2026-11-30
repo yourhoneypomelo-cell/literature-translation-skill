@@ -71,7 +71,7 @@ python3 scripts/lt.py finalize --work ./work
                  check：覆盖 · 术语 · 保留项 · 逻辑提示 · 残留 · 长度 · 句对齐
                                                      │ 修正 tr/fix_NN.txt（最多两轮）
                                                      ▼
-                 finalize：按 output_contract 组装 result.json + 双语对照 + 核验报告
+                 finalize：按 output_contract 组装 result.json；双语对照与核验报告写入 work/reports
 ```
 
 1. **抽取与分段**（`extract.py`、`segment.py`）。PDF 按坐标重建阅读顺序：先识别跨栏的整宽块，
@@ -86,7 +86,8 @@ python3 scripts/lt.py finalize --work ./work
 5. **核验**（`verify.py`、`align.py`）。逐段检查覆盖、术语、保留项、逻辑提示词、残留原文和长度比；
    用带锚点的长度动态规划做句级对齐。规则与阈值见 `references/verification-rules.md`。
 6. **组装**（`assemble.py`）。读取 `output_contract`，按字段名和说明把内容填进每个字段；
-   认不出的字段点名交给 Agent；状态、来源、不确定项、修改记录始终写入。
+   认不出的字段点名交给 Agent；状态、来源、不确定项、修改记录始终写入。结果文件不缩进，
+   每段文字只写一次，句级对齐只记句号。
 
 ## 相对基础 Agent 新增的能力
 
@@ -102,7 +103,13 @@ python3 scripts/lt.py finalize --work ./work
 
 ## 输出
 
-`result.json`、`bilingual.md`、`glossary.tsv`、`sentence_alignment.tsv`、`verification_report.md`。
+输出目录里只有 `result.json`：契约的全部字段，逐段的原文、译文、位置、译法依据和句级对齐，
+以及状态、来源、不确定项和修改记录。它写得紧凑：不缩进，每段文字只写一次（1.1.0 起；
+同一批译文的结果文件比 1.0.0 小约四成，见 `references/output-schema.md`）。
+
+供人阅读的四份报告在工作目录的 `reports/` 下：`bilingual.md`、`glossary.tsv`、
+`sentence_alignment.tsv`、`verification_report.md`。
+
 字段说明见 `references/output-schema.md`，段号与对齐约定见 `references/alignment-conventions.md`。
 
 ## 适用场景与限制

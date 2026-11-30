@@ -9,11 +9,11 @@ Modules
     align       sentence alignment inside one paragraph pair
     verify      the checks that compare a translation with its source
     case        case.json, task.md, output_contract and material discovery
-    assemble    result.json and the reports written to the output folder
+    assemble    result.json, and the reports for a reader that go to the work folder
     state       folders, state file, timing
 
 Only the Python standard library is required. PDF libraries and command line tools are used when present.
 """
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 SKILL_NAME = "weekly-skill"

@@ -2,7 +2,7 @@
 name: weekly-skill
 description: "科研文献翻译与译文核验（英↔中）。凡任务要求翻译论文、文献或 PDF 的全文、章节、指定段落，或要求双语对照、术语表、译文核验、把结果写入 result.json 时，先加载本 Skill 再动手。配套脚本自动抽取原文并分段编号（跨页跨栏接续）、锁定术语并全篇回填、分批续译、核验数字/单位/公式/图表编号/文献引用、生成句级对齐，并按 case.json 的 output_contract 组装 /app/output/result.json。Use for any scientific paper or literature translation task: translate, bilingual alignment, glossary, translation QA."
 metadata:
-  version: "1.0.0"
+  version: "1.1.0"
   language: zh-CN
   license: MIT
 ---
@@ -94,11 +94,11 @@ python3 /skills/weekly-skill/scripts/lt.py <命令>
 
 ## 产物
 
-`LT finalize` 在 `/app/output` 写出：
+`LT finalize` 在 `/app/output` 只写一个文件：
 
-- `result.json`：`case_id`、`output_contract` 的全部字段、`status`、`sources`、`uncertainty`、`change_records`，以及 `skill_output`（指标、契约填充说明）。
-- `bilingual.md`：段落级双语对照，每段附术语、保留项、译注与核验提示。
-- `glossary.tsv`、`sentence_alignment.tsv`、`verification_report.md`：术语表与一致性统计、句级对齐、核验报告与人工确认清单。
+- `result.json`：`case_id`、`output_contract` 的全部字段、`status`、`sources`、`uncertainty`、`change_records`，以及 `skill_output`（指标、契约填充说明）。每个段落对带段号、位置、原文、译文、术语与保留项依据；句级对齐只写句号。文件不缩进，每段文字只写一次。
+
+供人阅读的报告写在工作目录 `/app/work/reports/`：`bilingual.md`（段落级双语对照）、`glossary.tsv`（术语表与一致性统计）、`sentence_alignment.tsv`（句级对齐）、`verification_report.md`（核验报告与人工确认清单）。它们的内容都已在 `result.json` 里，除非任务说明点名要某个文件，不要再往 `/app/output` 复制或新建别的文件。
 
 ## 参考资料（按需阅读）
 

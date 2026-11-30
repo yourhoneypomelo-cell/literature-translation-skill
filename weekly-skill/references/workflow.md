@@ -7,8 +7,8 @@
 | 目录 | 默认 | 覆盖方式 | 内容 |
 | --- | --- | --- | --- |
 | 输入 | `/input` | `--input`、`LT_INPUT_DIR` | `case.json`、`task.md`、原文与术语表等材料 |
-| 工作 | `/app/work` | `--work`、`LT_WORK_DIR` | 分段、术语表、译文批次、状态 |
-| 输出 | `/app/output` | `--output`、`LT_OUTPUT_DIR` | `result.json` 与各报告 |
+| 工作 | `/app/work` | `--work`、`LT_WORK_DIR` | 分段、术语表、译文批次、状态，以及供人阅读的报告 |
+| 输出 | `/app/output` | `--output`、`LT_OUTPUT_DIR` | 只有 `result.json` |
 
 `/input` 不存在时，脚本依次尝试当前目录（含 `case.json` 时）、`./input`。`/app` 不存在时，工作与输出目录
 退到当前目录下的 `lt_work`、`lt_output`。目录不可写时脚本换到可写位置并在结果的限制中说明。
@@ -28,6 +28,7 @@
 | `tr/notes.txt` | Agent（可选） | 只含 `@@uncertain`、`@@note` 等标注的文件，`finalize` 之后补充说明时使用 |
 | `extra_fields.json` | Agent（可选） | 脚本无法自动填写的契约字段 |
 | `verification.json` | 脚本 | 最近一次核验的指标与问题清单 |
+| `reports/` | 脚本（`finalize`） | 供人阅读的报告：`bilingual.md`、`glossary.tsv`、`sentence_alignment.tsv`、`verification_report.md` |
 
 ## prepare
 
@@ -97,8 +98,12 @@
 
 ## finalize
 
-组装最终产物：`result.json`、`bilingual.md`、`glossary.tsv`、`sentence_alignment.tsv`、
-`verification_report.md`。任何阶段都可以运行；未译段落和未解决的错误会使状态成为“部分完成”。
+组装最终结果。任何阶段都可以运行；未译段落和未解决的错误会使状态成为“部分完成”。
+
+- 输出目录里只写 `result.json`。它不缩进，每段文字只写一次（写法见 `output-schema.md`），输出里会报告它的大小。
+- 供人阅读的四份报告写到工作目录的 `reports/`：`bilingual.md`（段落级双语对照）、`glossary.tsv`（术语表与
+  一致性统计）、`sentence_alignment.tsv`（句级对齐，含每句原文与译文）、`verification_report.md`（核验报告）。
+  它们的内容都能从 `result.json` 得到，所以不放进输出目录；需要一并交付时自行复制。
 
 ## status
 
@@ -115,3 +120,4 @@ python3 scripts/lt.py finalize --work ./work
 ```
 
 没有 `case.json` 时，`case_id` 取文件名，结果只含通用字段和 `skill_output`。
+结果在 `./out/result.json`，便于阅读的双语对照在 `./work/reports/bilingual.md`。

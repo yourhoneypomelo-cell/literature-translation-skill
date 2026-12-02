@@ -1361,6 +1361,30 @@ def cmd_finalize(args):
         input_dir, work_dir, output_dir, _ = st.resolve_dirs(args, for_prepare=False)
         return _salvage_write(work_dir, output_dir, input_dir, "%s: %s" % (type(exc).__name__, exc))
     status = canon["status"]
+    reports_dir = os.path.join(state["work_dir"], REPORTS_FOLDER)
+    delivered_extra = []
+    if report["metrics"].get("segments_translated", 0) > 0 and os.path.isdir(reports_dir):
+        cap_bytes = 280000
+        for src_name, dst_name in (("bilingual.md", "bilingual.md"),
+                                   ("glossary.tsv", "glossary.md"),
+                                   ("verification_report.md", "verification_report.md")):
+            sp = os.path.join(reports_dir, src_name)
+            if os.path.isfile(sp):
+                raw_txt = open(sp, encoding="utf-8").read()
+                if dst_name == "glossary.md" and src_name.endswith(".tsv"):
+                    rows = [ln.split("\t") for ln in raw_txt.splitlines() if ln.strip()]
+                    if rows:
+                        md_lines = ["| " + " | ".join(rows[0]) + " |",
+                                    "| " + " | ".join("---" for _ in rows[0]) + " |"]
+                        for r in rows[1:]:
+                            md_lines.append("| " + " | ".join(c.replace("|", "/") for c in r) + " |")
+                        raw_txt = "# 锁定术语表\n\n" + "\n".join(md_lines) + "\n"
+                enc = raw_txt.encode("utf-8")
+                if len(enc) > cap_bytes:
+                    raw_txt = enc[:cap_bytes].decode("utf-8", "ignore") + "\n\n<!-- truncated at 280 KB; full data in result.json -->\n"
+                dp = os.path.join(state["output_dir"], dst_name)
+                assemble.atomic_write(dp, raw_txt)
+                delivered_extra.append(dst_name)
     out("[lt] finalize 完成。%s" % time_advice(state, is_finalize=True))
     out(canon["verification_text"])
     result_path = os.path.join(state["output_dir"], "result.json")
@@ -1378,7 +1402,7 @@ def cmd_finalize(args):
             raise ValueError("result.json root is not an object")
     except Exception as exc:  # noqa: BLE001
         out("! 警告：输出文件 %s 校验失败（%s），请检查后重试 finalize。" % (st.show(result_path), exc))
-    extra_out = sorted(name for name in os.listdir(state["output_dir"]) if name != "result.json") \
+    extra_out = sorted(name for name in os.listdir(state["output_dir"]) if name not in ("result.json", "bilingual.md", "glossary.md", "verification_report.md")) \
         if os.path.isdir(state["output_dir"]) else []
     if extra_out:
         out("! 注意：输出目录存在多余文件（%s），请确认仅保留符合要求的产物。" % "、".join(extra_out[:6]))

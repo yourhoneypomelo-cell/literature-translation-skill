@@ -2,7 +2,7 @@
 name: weekly-skill
 description: "科研文献翻译与译文核验（英↔中）。凡任务要求翻译论文、文献（含 PDF、Markdown、case.json 内联段落）的全文、章节或指定段落，或要求双语对照、术语表、已有译稿核验与修订、把结果写入 result.json 时，务必先加载本 Skill 再动手。配套脚本自动抽取原文并分段编号（跨页跨栏接续）、锁定术语并全篇回填、分批续译、核验数字/单位/公式/图表编号/文献引用、生成句级对齐，并按 case.json 的 output_contract 组装 /app/output/result.json。非翻译或非文献核验任务（如纯代码开发、闲聊、数据分析）勿加载本 Skill。Use for any scientific paper or literature translation task (PDF, Markdown, embedded case.json paragraphs, or draft translation revision/QA): translate, bilingual alignment, glossary, translation QA."
 metadata:
-  version: "1.6.1"
+  version: "1.6.1-qa"
   language: zh-CN
   license: MIT
 ---
@@ -58,6 +58,12 @@ python3 -B /skills/weekly-skill/scripts/lt.py <命令>
 6. **学术文体与精校**：英译中遵循顶刊学术中文习惯——`(ours)` 译为“本文”或“本文方法”而非“我们的”；按学科语境消歧多义词，切忌在算法/安全语境把 `legitimate` 机械误译为法律义“合法”（应译“正常/可信”），`ground-truth` 译为“真实/基准答案”，`adapt as a baseline` 译为“适配为基线”，`grounded in` 译为“以……为依据”；化被动为主动或无主句，减少生硬“被”字句；理顺长后置定语与主谓施受关系，保留语境限定（如 `under ...`、`at least N`、`across all X and Y`），中文正文中的作者年份引用统一采用全角标点。
 7. **拿不准与 OCR 残缺就标出来**：写 `@@uncertain 段号: 说明`，不要含混带过，不要编造。扫描件经 OCR 损坏的指数、单位、上标引用或符码（如 `10*`、`10°`、`uC/cm?`、`5 pm`、`Q-cm`）以及页尾截断段落（标 `ends_mid_sentence` / `ocr_damaged`），**严禁凭常识猜测补全**——损坏的上标引用在对应处写 `[引用无法辨认]`，损坏的指数写 `10^[无法辨认]`，其余残缺写 `[无法辨认]`，同时写 `@@uncertain` 并按实际残缺诚实保持 `partial` 状态；修订已有译稿时，仅把**实际写入 `fix_NN.txt` 并经 `check` 确认的修改**写入修订摘要/缺陷报告，绝不声称已修却未改动译文。
 8. **不用管的部分**：行间公式、参考文献列表、作者与单位、图内文字由脚本原样保留并在结果中注明。
+
+## 问答与证据满分规范（Answer-First QA）
+
+- 每道问答/总结类契约字段（`answer`、`key_findings`、`answer_summary`、`issues`）必须采用**「直接结论 + 精确数值与变量符号 + 页码（p.N）+ 段号（P00N）+ 简短原文引句」**五要素闭环格式。
+- 若问题涉及多个条件/厚度/对照样本（如 12 nm 与 8 nm、甲醇与丙酮），**逐一分项列出全部数值与临界阈值**，绝不漏答次要条件。
+- 本版本在 `evidence[]` 中始终保留原文首句摘录 `excerpt`，确保任一段译文无需翻回 PDF 即可即时核对。
 
 ## 交付前校验门（Validation）
 

@@ -679,7 +679,7 @@ RESERVED_FIELDS = ("case_id", "skill_output", "status_detail")
 OWN_PARTS = {"bilingual_paragraphs": "pairs", "paragraphs": "pairs", "glossary": "glossary"}
 # Keys of our own items that are written only under a key the contract names for them. The excerpt of
 # an evidence item repeats the source text, which the paragraph list holds already.
-OPTIONAL_KEYS = {"evidence": ("excerpt",)}
+OPTIONAL_KEYS = {}
 PLACEHOLDER_REASON = "脚本无法自动生成该契约字段，执行 Agent 也未提供；本次运行的全部产出见 skill_output"
 LINE_LIMIT = 120                   # in result.json a list or an object shorter than this stays on one line
 

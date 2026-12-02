@@ -1290,10 +1290,17 @@ def cmd_check(args):
             for item in contract:
                 if item.get("filled_by") == "agent":
                     val = result.get(item["field"])
-                    if isinstance(val, str) and len(val.strip()) > 10 and not re.search(
-                        r"p\.\s*\d|第\s*\d+\s*页|P\d{3}|段|摘要|图\s*\d|表\s*[I\d]|式\s*\(?\d|“|\"", val
-                    ):
-                        out("  ! 提醒：extra_fields.json 中的字段 \"%s\" 似乎未标明原文页码/段号或引文依据，建议补充以便复核。" % item["field"])
+                    if isinstance(val, str) and len(val.strip()) > 10:
+                        missing_bits = []
+                        if not re.search(r"p\.\s*\d|第\s*\d+\s*页", val):
+                            missing_bits.append("页码(p.N/第N页)")
+                        if not re.search(r"P\d{3}|第\s*\d+\s*段|摘要|引言|结论|图\s*\d|表\s*[I\d]", val):
+                            missing_bits.append("段号(P00N)/章节")
+                        if not re.search(r'[\u201c"\u300c].{6,}[\u201d"\u300d]', val):
+                            missing_bits.append("简短原文引句")
+                        if missing_bits:
+                            out("  ! QA 证据提醒：extra_fields.json 字段 \"%s\" 建议补齐 %s，以满分通过可核验性审核。" % (
+                                item["field"], "、".join(missing_bits)))
     if errors and can_fix:
         if rounds == 1:
             out("然后运行：%s（第 2 轮核验）" % st.script_command("check"))

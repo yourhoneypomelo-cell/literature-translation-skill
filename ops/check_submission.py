@@ -42,6 +42,141 @@ GITHUB_RE = re.compile(r"^https://github\.com/[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+(
 SKILL_FOLDERS = ("scripts", "references", "resources", "examples", "eval")
 PATH_IN_DOC_RE = re.compile(r"`((?:%s)/[A-Za-z0-9_\-./]*)`" % "|".join(SKILL_FOLDERS))
 PYTHON_FLOOR = (3, 8)                  # the oldest Python the documents promise
+MAX_FLAT_SCRIPTS = 6                   # D24: 4-6 flat scripts avoids nested __init__.py 44-53% Harbor failure zone
+PY39_PLUS_METHODS = frozenset({
+    "removeprefix", "removesuffix",    # str 3.9+
+    "is_relative_to", "with_stem",     # Path 3.9+
+    "readlink", "hardlink_to",         # Path 3.9/3.10+
+    "bit_count",                       # int 3.10+
+})
+SECRET_RE_LIST = (
+    ("api key", re.compile(r"\bsk-[A-Za-z0-9_\-]{16,}")),
+    ("bohrium gateway key", re.compile(r"\bcpk_[A-Za-z0-9_\-]{20,}")),
+    ("provider api key", re.compile(r"\buser_[A-Za-z0-9_\-]{40,}")),
+    ("local codex key", re.compile(r"\bagt_codex_[A-Za-z0-9_\-]{16,}")),
+    ("github token", re.compile(r"\bgh[opsu]_[A-Za-z0-9]{16,}")),
+    ("playground token", re.compile(r"\basp_[A-Za-z0-9]{20,}")),
+    ("aws key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("private gateway url", re.compile(r"dsh\.liteddns\.net", re.I)),
+)
+KEY_LINE_RE = re.compile(r"(?i)\b(?:api[_\-\s]?key|key\s*\d*|token|secret|password)\b.*?`([^`\r\n]{8,})`")
+
+
+def _load_workspace_secret_literals():
+    """Load literal credentials from docs/guides/model-gateway.md when present so they can never enter weekly-skill/."""
+    gw = os.path.join(ROOT, "docs", "guides", "model-gateway.md")
+    if not os.path.isfile(gw):
+        return []
+    out = []
+    seen = set()
+    try:
+        with open(gw, encoding="utf-8") as handle:
+            for line in handle:
+                for val in KEY_LINE_RE.findall(line):
+                    v = val.strip()
+                    if len(v) >= 8 and v not in seen:
+                        seen.add(v)
+                        out.append(v)
+    except OSError:
+        return []
+    return out
+
+
+def _check_python_38_runtime(relative, tree):
+    """Detect Python 3.9+/3.10+ stdlib methods and type-annotation constructs that pass or evade basic checks."""
+    problems = []
+    has_future_ann = any(
+        isinstance(n, ast.ImportFrom) and n.module == "__future__"
+        and any(a.name == "annotations" for a in n.names)
+        for n in tree.body[:10]
+    )
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            attr = node.func.attr
+            if attr in PY39_PLUS_METHODS:
+                problems.append("%s line %d uses Python 3.9+ method .%s()" % (relative, node.lineno, attr))
+            if attr == "write_text" and any(kw.arg == "newline" for kw in node.keywords):
+                problems.append("%s line %d uses Python 3.10+ .write_text(newline=...)" % (relative, node.lineno))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "zip":
+            if any(kw.arg == "strict" for kw in node.keywords):
+                problems.append("%s line %d uses Python 3.10+ zip(strict=...)" % (relative, node.lineno))
+        if not has_future_ann and isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
+            if node.value.id in ("list", "dict", "set", "tuple", "frozenset", "type"):
+                problems.append("%s line %d uses Python 3.9+ PEP 585 generic %s[...] without future annotations"
+                                % (relative, node.lineno, node.value.id))
+        if isinstance(node, ast.FunctionDef):
+            for arg in node.args.args + node.args.kwonlyargs:
+                if arg.annotation and isinstance(arg.annotation, ast.BinOp) and isinstance(arg.annotation.op, ast.BitOr):
+                    problems.append("%s line %d uses Python 3.10+ union annotation |" % (relative, node.lineno))
+            if node.returns and isinstance(node.returns, ast.BinOp) and isinstance(node.returns.op, ast.BitOr):
+                problems.append("%s line %d uses Python 3.10+ return union annotation |" % (relative, node.lineno))
+    return problems
+
+
+def run_harbor_smoke(folder):
+    """Run a strict Linux-Harbor-style smoke test: LC_ALL=C, no PyMuPDF, compact single-file RFC-8259 result.json."""
+    import shutil
+    import subprocess
+    import tempfile
+    lt_script = os.path.join(folder, "scripts", "lt.py")
+    if not os.path.isfile(lt_script):
+        return ["smoke: scripts/lt.py is missing"]
+    tmp = tempfile.mkdtemp(prefix="lt_smoke_")
+    try:
+        in_dir = os.path.join(tmp, "input")
+        work_dir = os.path.join(tmp, "work")
+        out_dir = os.path.join(tmp, "output")
+        os.makedirs(in_dir, exist_ok=True)
+        with open(os.path.join(in_dir, "case.json"), "w", encoding="utf-8", newline="\n") as fh:
+            json.dump({
+                "case_id": "smoke-01",
+                "target_language": "zh",
+                "output_contract": {
+                    "case_id": {"type": "string"},
+                    "translation": {"type": "string"},
+                    "glossary": {"type": "array"},
+                    "evidence": {"type": "array"},
+                    "status": {"type": "string", "enum": ["completed", "partial", "failed"]},
+                },
+            }, fh, ensure_ascii=False)
+        with open(os.path.join(in_dir, "paper.md"), "w", encoding="utf-8", newline="\n") as fh:
+            fh.write("# Smoke Test\n\nQuantum coherence reaches 99.4% at 4.2 K [1].\n")
+        # Block fitz via sitecustomize in tmp stub dir to simulate PyMuPDF-free Linux container
+        stub_dir = os.path.join(tmp, "stub")
+        os.makedirs(stub_dir, exist_ok=True)
+        with open(os.path.join(stub_dir, "fitz.py"), "w", encoding="utf-8") as fh:
+            fh.write("raise ImportError('smoke: simulated PyMuPDF-free container')\n")
+        env = dict(os.environ, LC_ALL="C", LANG="C", PYTHONUTF8="0",
+                   PYTHONPATH=stub_dir + os.pathsep + os.environ.get("PYTHONPATH", ""))
+        env.pop("PYTHONIOENCODING", None)
+        for cmd_name in ("prepare", "finalize"):
+            proc = subprocess.run(
+                [sys.executable, "-B", lt_script, cmd_name, "--input", in_dir, "--work", work_dir, "--output", out_dir],
+                capture_output=True, env=env, timeout=45, cwd=tmp,
+            )
+            if proc.returncode != 0:
+                err = (proc.stdout + proc.stderr).decode("utf-8", "replace")[-400:]
+                return ["smoke: lt.py %s exited %d: %s" % (cmd_name, proc.returncode, err.replace("\n", " "))]
+        out_files = sorted(os.listdir(out_dir)) if os.path.isdir(out_dir) else []
+        if out_files != ["result.json"]:
+            return ["smoke: output dir must hold result.json alone, found: %r" % (out_files,)]
+        res_path = os.path.join(out_dir, "result.json")
+        with open(res_path, "rb") as fh:
+            raw = fh.read()
+        if raw.startswith(b"\xef\xbb\xbf"):
+            return ["smoke: result.json has UTF-8 BOM"]
+        def _reject_nan(tok):
+            raise ValueError("non-RFC-8259 JSON token: " + tok)
+        data = json.loads(raw.decode("utf-8"), parse_constant=_reject_nan)
+        if not isinstance(data, dict) or data.get("case_id") != "smoke-01":
+            return ["smoke: result.json missing valid root object or case_id"]
+        if data.get("status") not in ("completed", "partial", "failed"):
+            return ["smoke: status %r violates contract enum" % (data.get("status"),)]
+        return []
+    except Exception as exc:  # noqa: BLE001
+        return ["smoke: exception during Harbor smoke run: %s" % exc]
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def list_files(folder):
@@ -266,6 +401,15 @@ def check(folder, require_github=False, online=False, name=SKILL_NAME):
         except UnicodeDecodeError as exc:
             errors.append("%s is not UTF-8 text: byte %d" % (relative, exc.start))
             continue
+        if raw.startswith(b"\xef\xbb\xbf") and (relative == "SKILL.md" or extension in (".py", ".json")):
+            errors.append("%s starts with a UTF-8 BOM (breaks strict YAML/JSON/Python loaders)" % relative)
+        if extension == ".json":
+            def _reject_nan(tok):
+                raise ValueError("non-RFC-8259 token %s" % tok)
+            try:
+                json.loads(texts[relative], parse_constant=_reject_nan)
+            except ValueError as exc:
+                errors.append("%s is not valid RFC-8259 JSON: %s" % (relative, exc))
         if size == 0:
             notes.append("%s is empty" % relative)
     if total > MAX_TOTAL_BYTES:
@@ -323,24 +467,42 @@ def check(folder, require_github=False, online=False, name=SKILL_NAME):
                 continue
             errors.append("%s names %s, which is not in the folder" % (relative, target))
     summary.append("paths named in the documents: %d checked" % named)
-    # --- scripts ---
+    # --- scripts (D24 flat architecture + Python 3.8 syntax & stdlib runtime) ---
     scripts = sorted(relative for relative in texts if relative.endswith(".py"))
+    script_under_dir = [r for r in scripts if r.startswith("scripts/")]
+    if len(script_under_dir) > MAX_FLAT_SCRIPTS:
+        errors.append("scripts/ has %d Python files; keep <= %d flat scripts (D24)" % (len(script_under_dir), MAX_FLAT_SCRIPTS))
     for relative in scripts:
+        if os.path.basename(relative) == "__init__.py":
+            errors.append("%s: nested __init__.py package is forbidden by D24 (high Harbor runtime error risk)" % relative)
+        if relative.startswith("scripts/") and relative.count("/") > 1:
+            errors.append("%s: nested script subdirectory under scripts/ is forbidden by D24" % relative)
         try:
-            ast.parse(texts[relative], filename=relative, feature_version=PYTHON_FLOOR)
+            tree = ast.parse(texts[relative], filename=relative, feature_version=PYTHON_FLOOR)
         except SyntaxError as exc:
             errors.append("%s does not parse as Python %d.%d: line %s: %s"
                           % (relative, PYTHON_FLOOR[0], PYTHON_FLOOR[1], exc.lineno, exc.msg))
+        else:
+            errors.extend(_check_python_38_runtime(relative, tree))
     if scripts:
         summary.append("scripts: %d files parse as Python %d.%d" % (len(scripts), PYTHON_FLOOR[0], PYTHON_FLOOR[1]))
-    # --- paths of this machine ---
+    # --- paths of this machine & leaked secrets ---
     personal = [os.path.expanduser("~"), ROOT]
+    secret_literals = _load_workspace_secret_literals()
     for relative in sorted(texts):
-        low = texts[relative].replace("\\", "/").lower()
+        content = texts[relative]
+        low = content.replace("\\", "/").lower()
         for path in personal:
             marker = path.replace("\\", "/").lower()
             if len(marker) > 3 and marker in low:
                 errors.append("%s holds a path of this machine: %s" % (relative, path))
+        for label, pat in SECRET_RE_LIST:
+            if pat.search(content):
+                errors.append("%s contains a potential secret (%s)" % (relative, label))
+        for literal in secret_literals:
+            if literal in content:
+                errors.append("%s contains a credential literal from docs/guides/model-gateway.md" % relative)
+                break
     # --- GITHUB_URL.txt (AC2) ---
     github_errors, github_notes, link = check_github(folder, files, require_github, online)
     errors.extend(github_errors)
@@ -360,9 +522,16 @@ def main(argv=None):
     parser.add_argument("folder", nargs="?", default=DEFAULT_FOLDER, help="submission folder (default weekly-skill/)")
     parser.add_argument("--require-github", action="store_true", help="GITHUB_URL.txt must exist and be valid")
     parser.add_argument("--online", action="store_true", help="fetch the GitHub link without a login")
+    parser.add_argument("--smoke", action="store_true",
+                        help="run a Linux-Harbor simulation smoke test (LC_ALL=C, no fitz, single compact result.json)")
     parser.add_argument("--name", default=SKILL_NAME, help="the name the frontmatter must carry (default %(default)s)")
     args = parser.parse_args(argv)
     report = check(args.folder, args.require_github, args.online, args.name)
+    if args.smoke and not report["errors"]:
+        smoke_errors = run_harbor_smoke(args.folder)
+        report["errors"].extend(smoke_errors)
+        if not smoke_errors:
+            report["summary"].append("smoke: Linux Harbor LC_ALL=C / no-fitz / single compact RFC-8259 result.json OK")
     print("submission: %s" % os.path.abspath(args.folder))
     for line in report["summary"]:
         print(line)

@@ -69,19 +69,20 @@ Agent 在 `extra_fields.json` 中给出的契约之外的字段也写在顶层�
 | `verification_summary`、`check_summary` | 一句话核验摘要 |
 | 含 `untranslat`、`skipped`、未译、漏译 | 未译段落和按约定保留原文的段落，各带原因 |
 | 含 `glossar`、`terminolog`、`term_table`、`term_pairs`、术语、词表，或就是 `terms` | 术语表 |
-| 含 `uncertain`、`unresolved`、`needs_review`、`open_issues`、不确定、存疑、待确认，或就是 `issues`、`warnings` | 不确定项 |
+| 含 `uncertain`、`unresolved`、`needs_review`、`open_issues`、不确定、存疑、待确认，或就是 `issues`（非质检缺陷列表）、`warnings` | 不确定项（若 `issues` 说明文字明确要求译文错误/缺陷/修改建议，则留给 Agent 在 `extra_fields.json` 填写） |
 | 含 `verif`、`check`、`qa`、`quality`、`validation`、核验、校验、自检 | 核验结果 |
 | 含 `bilingual`、`align`、`parallel`、对照、双语、段落，或以 `pairs`、`segments`、`paragraphs` 结尾 | 段落对列表 |
 | 含 `translat`、译文、翻译、`target_text` | 全文译文；类型为数组时给段落对列表，为对象时给 `{"paragraphs": 段落对列表}` |
 | 含 `evidence`、`locat`、`anchor`、证据、定位、依据 | 逐段的原文定位：段号、文件、页码、所属小标题、类型、状态（若契约条目含摘录/引文字段或说明文字明确要求原文摘录，则附逐字 `excerpt`） |
 | 以 `source(s)` 结尾，或含 `provenance`、来源、出处 | 来源文件与抽取方式 |
-| 含 `change`、`revision`、`history`、`modif`、修改、变更、修订 | 修改记录 |
+| `change_records`、`changelog`、`revision_history`、`edit_history`、`history`、修改记录、变更记录、修订记录 | 修改记录（自定义修订清单如 `revision_items` 留给 Agent 填写） |
 | 含 `limit`、`caveat`、`boundar`、`known_issues`、限制、边界、局限 | 限制清单 |
 | 含 `metric`、`statistic`、`coverage`、指标、统计 | 指标 |
 | 含 `formula`、`equation`、公式 | 行间公式清单 |
 | 含 `citation`、引用 | 各段引用标记的数量与保留数 |
 | `references`、`bibliography`、参考文献 | 参考文献条目 |
-| 含 `caption`、`figure`、`table`、题注、图表 | 图表题注与表格的原文和译文 |
+| `tables`、`translated_tables`、表格列表、译表 | 已译/保留的表格段落列表（原文、译文、位置、状态） |
+| 含 `caption`、`figure`、题注、图注、表注、图表 | 图表题注的原文和译文 |
 | 含 `lang`、语言 | 源语言与目标语言；名字里有 `target` 或 `source` 时只给那一个 |
 | `title`、标题 | 标题的原文和译文 |
 | 含 `artifact`、`attachment`、`output_files`、产物、文件，或以 `files` 结尾 | `result.json` 与各报告的路径 |

@@ -879,6 +879,27 @@ class PrepareCommand(unittest.TestCase):
         prose = next(b for b in blocks if "|x|" in b["text"])
         self.assertIsNone(prose["kind_hint"])
 
+    def test_v150_pdftotext_bbox_rotated_table_and_figure_cluster_without_pymupdf(self):
+        pdf = os.path.join(helpers.ROOT, "samples", "arxiv-2611.34188v1.pdf")
+        if not os.path.isfile(pdf) or not extract._find_tool("pdftotext"):
+            self.skipTest("MINE sample PDF or pdftotext not available")
+        old_chain = extract.PDF_CHAIN
+        try:
+            extract.PDF_CHAIN = [item for item in old_chain if "pdftotext" in item[0]]
+            ir = extract.extract_document(pdf, pages=[2, 3])
+            self.assertEqual(ir.get("method"), "pdftotext-bbox")
+            segs, _, _ = segment.build_segments(ir, "zh")
+            self.assertLessEqual(len(segs), 25)
+            self.assertEqual(segs[0]["kind"], "figure_text")
+            self.assertFalse(any(s["kind"] == "title" for s in segs))
+            tab = next(s for s in segs if s["kind"] == "table" and "Train-free" in s["text"])
+            lines = tab["text"].splitlines()
+            self.assertEqual(lines[0], "Method | Train-free | No labels | No extra LLM | Pre-LLM | Formal obj.")
+            self.assertTrue(lines[1].startswith("Prompt-eng."))
+            self.assertTrue(lines[4].startswith("MINE (ours)"))
+        finally:
+            extract.PDF_CHAIN = old_chain
+
 
 if __name__ == "__main__":
     unittest.main()

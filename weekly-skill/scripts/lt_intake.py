@@ -390,6 +390,185 @@ def _merge_same_row_blocks(blocks, width):
     return out
 
 
+_CHECKMARK_ONLY_RE = re.compile(r"^[\u2713\u2714\u2715\u2716\u2717\u2718\u00d7\u2014\-\s]+$")
+_CHECKMARK_HAS_RE = re.compile(r"[\u2713\u2714\u2715\u2716\u2717\u2718\u00d7]")
+
+
+def _join_rotated_header_chunks(chunks):
+    """Join Poppler word fragments along one 45-degree rotated table column header (bottom-to-top)."""
+    # Sort bottom-to-top (descending y1), tie-breaking left-to-right (ascending x0).
+    ordered = sorted(chunks, key=lambda c: (-c["y1"], c["x0"]))
+    out = ""
+    prev = None
+    for item in ordered:
+        txt = item["text"].strip()
+        if not txt:
+            continue
+        if not out:
+            out = txt
+            prev = item
+            continue
+        # Poppler splits single rotated words into tiny overlapping chunks ("Fo"+"rm"+"al o"+"bj.");
+        # insert a space only on a clear word boundary (e.g. after standalone "No" or wide gap).
+        gap_y = prev["y0"] - item["y1"]
+        same_line_space = abs(item["y1"] - prev["y1"]) <= 1.8 and (item["x0"] - prev["x1"]) >= 1.2
+        prev_word = out.rsplit(" ", 1)[-1]
+        if prev_word.lower() in ("no", "not", "pre", "non") and not txt.startswith("-"):
+            out = out + " " + txt
+        elif same_line_space or (gap_y > 3.5 and not out.endswith("-") and not txt.startswith("-")):
+            out = out + " " + txt
+        else:
+            out = out + txt
+        prev = item
+    # Clean artifacts where Poppler broke a word before a hyphen ("Pr e-LLM" -> "Pre-LLM")
+    # or glued a lowercase letter to an uppercase acronym ("extraLLM" -> "extra LLM").
+    out = re.sub(r"\b([A-Za-z]{2})\s+([a-z])(?=-)", r"\1\2", out)
+    out = re.sub(r"([a-z])([A-Z]{2,})\b", r"\1 \2", out)
+    out = re.sub(r"\s*-\s*", "-", out)
+    return squeeze(out)
+
+
+def _reconstruct_pdftotext_checkmark_tables(blocks):
+    """Reconstruct checkmark-grid tables (including 45-degree rotated headers) from pdftotext-bbox blocks."""
+    # Identify narrow vertical columns containing only ✓/× symbols.
+    col_indices = []
+    for idx, blk in enumerate(blocks):
+        lines = blk.get("lines") or []
+        if len(lines) < 2 or (blk["x1"] - blk["x0"]) > 24.0:
+            continue
+        if all(_CHECKMARK_ONLY_RE.match(ln["text"].strip()) for ln in lines) and \
+                any(_CHECKMARK_HAS_RE.search(ln["text"]) for ln in lines):
+            col_indices.append(idx)
+    if len(col_indices) < 2:
+        return blocks
+
+    # Group checkmark columns that share the same vertical table band.
+    used_cols = set()
+    groups = []
+    for idx in sorted(col_indices, key=lambda i: blocks[i]["x0"]):
+        if idx in used_cols:
+            continue
+        base = blocks[idx]
+        grp = [idx]
+        used_cols.add(idx)
+        for other in sorted(col_indices, key=lambda i: blocks[i]["x0"]):
+            if other in used_cols:
+                continue
+            ob = blocks[other]
+            if abs(ob["y0"] - base["y0"]) <= 12.0 and abs(ob["y1"] - base["y1"]) <= 12.0 and \
+                    ob["x0"] - blocks[grp[-1]]["x1"] <= 85.0:
+                grp.append(other)
+                used_cols.add(other)
+        if len(grp) >= 2:
+            groups.append(grp)
+    if not groups:
+        return blocks
+
+    consumed = set()
+    replacements = []
+    for grp in groups:
+        cols = [blocks[i] for i in grp]
+        data_y0 = min(c["y0"] for c in cols)
+        data_y1 = max(c["y1"] for c in cols)
+        first_x0 = cols[0]["x0"]
+        last_x1 = cols[-1]["x1"]
+
+        # Find row-label block(s) immediately left of the checkmark columns.
+        label_indices = [
+            i for i, b in enumerate(blocks)
+            if i not in grp and i not in consumed
+            and b["x1"] <= first_x0 + 6.0 and b["x0"] >= first_x0 - 180.0
+            and b["y0"] >= data_y0 - 6.0 and b["y1"] <= data_y1 + 6.0
+            and len(b["lines"]) >= 2
+        ]
+        if not label_indices:
+            continue
+        stub_x0 = min(blocks[i]["x0"] for i in label_indices)
+
+        # Build aligned data rows by matching y-midpoints across row labels and checkmark columns.
+        label_lines = []
+        for li in label_indices:
+            for ln in blocks[li]["lines"]:
+                txt = re.sub(r"([A-Za-z0-9])\s+-\s+([A-Za-z0-9])", r"\1-\2", ln["text"].strip())
+                label_lines.append({"ymid": 0.5 * (ln["y0"] + ln["y1"]), "y0": ln["y0"], "y1": ln["y1"],
+                                    "x0": ln["x0"], "x1": ln["x1"], "size": ln["size"], "text": txt})
+        label_lines.sort(key=lambda r: r["ymid"])
+        data_rows = []
+        for row in label_lines:
+            marks = []
+            for col in cols:
+                best = min(col["lines"], key=lambda cl: abs(0.5 * (cl["y0"] + cl["y1"]) - row["ymid"]))
+                if abs(0.5 * (best["y0"] + best["y1"]) - row["ymid"]) <= 6.0:
+                    marks.append(best["text"].strip())
+            if len(marks) < len(cols) - 1:
+                continue
+            row_text = (row["text"] + " " + " ".join(marks)).strip()
+            data_rows.append({"text": row_text, "x0": stub_x0, "y0": row["y0"], "x1": last_x1,
+                              "y1": row["y1"], "size": row["size"] or 8.0, "bold": False,
+                              "math": 0.0, "rotated": False})
+        if len(data_rows) < 2:
+            continue
+
+        # Collect upright stub header (e.g. "Method") and 45-degree rotated header chunks above the grid.
+        header_indices = []
+        stub_headers = []
+        col_buckets = {ci: [] for ci in range(len(cols))}
+        y_base = data_y0 - 8.0
+        col_anchors = [c["x0"] - 10.0 for c in cols]
+        for i, b in enumerate(blocks):
+            if i in grp or i in label_indices or i in consumed:
+                continue
+            if b["y1"] > data_y0 + 3.0 or b["y0"] < data_y0 - 82.0:
+                continue
+            if b["x0"] < stub_x0 - 8.0 or b["x0"] > last_x1 + 35.0:
+                continue
+            btxt = " ".join(ln["text"].strip() for ln in b["lines"])
+            if len(btxt) > 40 or (ends_sentence(btxt) and len(words(btxt)) >= 5):
+                continue
+            if b["x1"] <= first_x0 - 2.0 and b["y1"] >= data_y0 - 22.0:
+                stub_headers.append(btxt)
+                header_indices.append(i)
+                continue
+            if b["x0"] >= first_x0 - 18.0:
+                # Project block bottom-left to find nearest checkmark column anchor.
+                bx_proj = b["x0"] - 0.65 * max(0.0, y_base - b["y1"])
+                best_ci = min(range(len(cols)), key=lambda ci: abs(col_anchors[ci] - bx_proj))
+                if abs(col_anchors[best_ci] - bx_proj) <= 18.0:
+                    for ln in b["lines"]:
+                        col_buckets[best_ci].append({"text": ln["text"], "x0": ln["x0"], "y0": ln["y0"],
+                                                     "x1": ln["x1"], "y1": ln["y1"]})
+                    header_indices.append(i)
+
+        header_cells = []
+        if stub_headers:
+            header_cells.append(squeeze(" ".join(stub_headers)))
+        col_headers = [_join_rotated_header_chunks(col_buckets[ci]) for ci in range(len(cols))]
+        if sum(1 for h in col_headers if h) >= max(2, len(cols) - 1):
+            header_cells.extend(h or "?" for h in col_headers)
+            hdr_y0 = min([blocks[i]["y0"] for i in header_indices] or [data_y0 - 20.0])
+            header_line = {"text": " | ".join(header_cells), "x0": stub_x0, "y0": hdr_y0,
+                           "x1": last_x1, "y1": data_y0 - 2.0, "size": data_rows[0]["size"],
+                           "bold": False, "math": 0.0, "rotated": False}
+            all_lines = [header_line] + data_rows
+        else:
+            all_lines = data_rows
+
+        all_used = set(grp) | set(label_indices) | set(header_indices)
+        consumed.update(all_used)
+        bx0 = min(blocks[i]["x0"] for i in all_used)
+        by0 = min(blocks[i]["y0"] for i in all_used)
+        bx1 = max(blocks[i]["x1"] for i in all_used)
+        by1 = max(blocks[i]["y1"] for i in all_used)
+        replacements.append({"page": cols[0]["page"], "x0": bx0, "y0": by0, "x1": bx1, "y1": by1,
+                             "lines": all_lines})
+
+    if not replacements:
+        return blocks
+    result = [b for i, b in enumerate(blocks) if i not in consumed]
+    result.extend(replacements)
+    return result
+
+
 def _pdf_pdftotext_bbox(path, pages, deadline):
     tool = _find_tool("pdftotext")
     if not tool:
@@ -417,14 +596,20 @@ def _pdf_pdftotext_bbox(path, pages, deadline):
             for line in block.iter("line"):
                 word_texts = []
                 word_heights = []
+                raw_words = []
                 for w in line.iter("word"):
                     wt = w.text or ""
                     if not wt:
                         continue
                     word_texts.append(wt)
+                    wx0 = float(w.get("xMin") or 0)
+                    wy0 = float(w.get("yMin") or 0)
+                    wx1 = float(w.get("xMax") or 0)
+                    wy1 = float(w.get("yMax") or 0)
+                    raw_words.append({"text": wt, "x0": wx0, "y0": wy0, "x1": wx1, "y1": wy1})
                     stripped = wt.strip()
                     if re.match(r"^[A-Za-z\u4e00-\u9fff]{2,}$", stripped):
-                        wh = float(w.get("yMax") or 0) - float(w.get("yMin") or 0)
+                        wh = wy1 - wy0
                         if wh > 0:
                             word_heights.extend([wh] * len(stripped))
                 content = normalize_text(" ".join(word_texts))
@@ -445,11 +630,15 @@ def _pdf_pdftotext_bbox(path, pages, deadline):
                     est_size = round((y1 - y0) * 0.75, 2)
                 lines.append({"text": content, "x0": x0, "y0": y0, "x1": x1, "y1": y1,
                               "size": est_size, "bold": False,
-                              "math": 0.0, "rotated": rotated})
+                              "math": 0.0, "rotated": rotated, "_words": raw_words})
             if lines:
                 blocks.append({"page": number, "x0": float(block.get("xMin") or 0),
                                "y0": float(block.get("yMin") or 0), "x1": float(block.get("xMax") or 0),
                                "y1": float(block.get("yMax") or 0), "lines": lines})
+        blocks = _reconstruct_pdftotext_checkmark_tables(blocks)
+        for blk in blocks:
+            for ln in blk["lines"]:
+                ln.pop("_words", None)
         blocks = _merge_same_row_blocks(blocks, width)
         chars = sum(len(line["text"]) for block in blocks for line in block["lines"])
         out_pages.append({"number": number, "width": width, "height": height, "chars": chars,
@@ -1718,7 +1907,7 @@ def parse_page_spec(spec):
 if __name__ == "__main__":  # manual probe: python extract.py FILE
     result = extract_document(sys.argv[1])
     print(json.dumps({k: v for k, v in result.items() if k not in ("pages", "blocks")}, ensure_ascii=False,
-                     indent=1))
+                     indent=1, allow_nan=False))
 
 
 # ===========================================================================
@@ -2101,9 +2290,11 @@ def _group_layout(lines, leading, line_blocks, pitch=0.0, estimated_size=False):
                 if estimated_size and size_jump and not sentence_done and prev.get("at_left") and line.get("at_left") \
                         and (pitch <= 0 or dy <= 1.32 * pitch):
                     size_jump = False
-                if re.search(r"[\u2713\u2714\u2717\u2718\u00d7]", prev["text"]) and \
-                        re.search(r"[\u2713\u2714\u2717\u2718\u00d7]", line["text"]) and \
-                        abs(prev["x0"] - line["x0"]) <= 12.0:
+                if (" | " in prev["text"] and re.search(r"[\u2713\u2714\u2717\u2718\u00d7]", line["text"])) or (
+                    re.search(r"[\u2713\u2714\u2717\u2718\u00d7]", prev["text"]) and
+                    re.search(r"[\u2713\u2714\u2717\u2718\u00d7]", line["text"]) and
+                    abs(prev["x0"] - line["x0"]) <= 12.0
+                ):
                     why = "table_row"
                 elif big_gap:
                     why = "gap"
@@ -2319,7 +2510,7 @@ def _classify_layout(records, body, estimated_size=False):
             record["kind"] = "paragraph"
         if body and record["size"] and record["size"] <= body - 1.0 and record["kind"] == "paragraph":
             record["flags"].append("small_font")
-    if not title_done:
+    if not title_done and first_page in (None, 1):
         for record in records[:6]:
             if record["page"] == first_page and record["kind"] == "heading" and len(record["text"]) >= 15 and \
                     not HEADING_NAME_RE.match(record["text"].strip()) and \
@@ -2327,7 +2518,7 @@ def _classify_layout(records, body, estimated_size=False):
                 record["kind"] = "title"
                 title_done = True
                 break
-    if not title_done and estimated_size:
+    if not title_done and estimated_size and first_page in (None, 1):
         # When FontBBox heights make the title look no taller than body text (e.g. sans title vs CMR body),
         # take the first top-of-page-1 non-front-matter block as the title.
         for record in records[:4]:
@@ -2417,14 +2608,23 @@ def _floats(records, body):
                 large = bool(body and other["size"] and other["size"] >= body + 0.6)
                 named = bool(NUM_HEADING_RE.match(text) or HEADING_NAME_RE.match(text.strip()) or
                              _APPENDIX_HEADING_RE.match(text.strip()))
-                if other["kind"] == "heading" and (named or large) and not small:
+                # Numbered diagram step boxes inside a figure ("1. Embedding: e_i = Enc(s_i)") sit
+                # indented from the caption margin or carry ':'/'=' and are NOT real section headings.
+                diagram_step = (step == -1 and target == "figure_text" and
+                                (":" in text or "=" in text or
+                                 (geometry and other.get("x0") is not None and other["x0"] > record["x0"] + 35)))
+                if other["kind"] == "heading" and (named or large) and not small and not diagram_step:
                     break
                 digits = sum(1 for c in text if c.isdigit()) / float(max(1, len(text)))
-                sentence = ends_sentence(text) and len(words(text)) >= 8
-                solid = body_sized and (other["lines"] >= 3 or sentence or
-                                        (other.get("prose_shape") and other["lines"] >= 2))
+                subfig = bool(re.match(r"^\s*\([a-zA-Z0-9]\)\s+", text))
+                narrow_label = (step == -1 and target == "figure_text" and other["lines"] == 1 and
+                                geometry and other.get("x1") is not None and
+                                (other["x1"] - other["x0"]) < 0.55 * max(1.0, record["x1"] - record["x0"]))
+                sentence = (not subfig) and (not narrow_label) and ends_sentence(text) and len(words(text)) >= 8
+                solid = (not subfig) and (not narrow_label) and body_sized and (
+                    other["lines"] >= 3 or sentence or (other.get("prose_shape") and other["lines"] >= 2))
                 if step == -1:
-                    light = not solid and (small or other["lines"] <= 2 or other["fragmentary"])
+                    light = subfig or narrow_label or (not solid and (small or other["lines"] <= 2 or other["fragmentary"]))
                 else:
                     # Below a caption only clear table pieces are taken, because prose usually follows.
                     light = not solid and (small or other["fragmentary"] or digits > 0.25)
@@ -2479,18 +2679,20 @@ def _continuations(records, vocab):
                 if position >= len(records):
                     break
                 nxt = records[position]
-                if nxt["kind"] != "paragraph" or nxt.get("break") not in ("flow", "block", "short", "gap"):
+                if nxt["kind"] != "paragraph" or nxt.get("break") not in ("flow", "block", "short", "gap", "size"):
                     break
                 if nxt.get("break") == "gap" and position == index + 1 and nxt["page"] == record["page_end"]:
                     break
-                if abs((nxt["size"] or 0) - (record["size"] or 0)) > 0.7:
-                    break
                 start = nxt["text"].lstrip()
+                unclosed_paren = text.count("(") > text.count(")") and ")" in start[:40]
+                size_tol = 2.0 if (nxt["page"] != record["page_end"] and (text.endswith(",") or unclosed_paren)) else 0.7
+                if abs((nxt["size"] or 0) - (record["size"] or 0)) > size_tol:
+                    break
                 last_word = (words(text[-24:]) or [""])[-1].lower()
                 hyphen = bool(re.search(r"[A-Za-z]-$", text))
                 operator_end = bool(re.search(r"[=+\u2212\u00d7(\[\u2070\u00b9\u00b2\u00b3\u2074-\u2079/<>\u2264\u2265]$", text))
                 cut_by_flow = bool(record.get("full_last")) and nxt.get("break") in ("flow", "block")
-                joins = hyphen or operator_end or _starts_continuation(start) or text.endswith(",") or \
+                joins = hyphen or operator_end or unclosed_paren or _starts_continuation(start) or text.endswith(",") or \
                     last_word in OPEN_END_WORDS or cut_by_flow
                 if not joins:
                     break

@@ -154,6 +154,14 @@
 （`CompactText`、`FullRun`、`GenericContract`）和 `tests/test_pipeline.py`（`CleanRun`）。
 第三组试验之后，Skill 里只有本文件为收入这组结果而改动。
 
+后续版本（1.2.0 → 1.5.0）在不增加嵌套包结构的前提下（扁平化为 5 个 Python 3.8 标准库脚本，0 个 `__init__.py`），陆续补齐了以下经单元测试与本地跨模型压力测试验证的能力：
+
+- **1.2.0 – 1.3.0**：5 脚本扁平化、16,384 token 批次安全阀、契约必填字段未填自动降级 `partial`（严禁虚报 `success`）、轻量文字表头 PDF 表格默认翻译、`resources.yaml` 备选工具路径发现、前者/后者与对照指代提示。
+- **1.4.0**：双向万/million 量级绑定、`case.json` 内联段落数组、跨句数值对调（`number_swap`）、推测拔高与双重否定检测、旋转 PDF 表头与无外框管道表、表头单元否定极性、`*_note` 防劫持、`uncertainty` 合并、中文作者年份正则与单位词术语去噪。
+- **1.5.0**：无 PyMuPDF 环境下 `pdftotext-bbox` 旋转表头投影重构与图内文字隔离（以及 `et al.,` 跨页引文接续）、QA 契约字段（`issues`/`revision_items`）防劫持与真实 `tables` 提供器、外部 `.csv`/`.tsv` 禁用列与 `terms.*` 自动发现、修订相邻重复句检测（`duplicate_sentence`）、弯/直撇号术语归一化、`minimum→最小` 零误报，以及严格 RFC-8259 JSON（`allow_nan=False`）与占位符拦截保护。
+
+> 注：以上 1.2.0–1.5.0 均为本地自动化测试（`tests/`）与本地多模型对抗试验结果，不等同于平台评测分数。
+
 ## 还没有验证的事
 
 - 平台的三个固定用例、它们的 `case.json` 字段和评测提示词没有公开；本试验的输出契约是自拟的。

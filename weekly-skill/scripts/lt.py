@@ -722,7 +722,7 @@ def cmd_prepare(args):
         for item in outline[:25]:
             page_tag = " p.%s" % item["page"] if item.get("page") else ""
             out("  [%s|%s%s] %s" % (item["id"], assemble.KIND_LABEL.get(item["kind"], item["kind"]),
-                                    page_tag, shorten(item["text"], 85)))
+                                    page_tag, shorten(item["text"], 180 if item["kind"] == "title" else 85)))
         if len(outline) > 25:
             out("  ……另有 %d 个标题见 source.md" % (len(outline) - 25))
     joined = sum(1 for s in segments if any(f.startswith("joined_across") for f in s.get("flags", [])))
@@ -1198,7 +1198,11 @@ def cmd_check(args):
             out("  %s: %s" % (item["id"], "；".join(item["items"])))
         out("  确有问题的：把改正后的【整段译文】写入 %s。没有问题的不必处理，也不必写 @@ack。" % fix)
     if errors and can_fix:
-        out("然后运行：%s（最多再核验一轮，之后直接 finalize）" % st.script_command("check"))
+        if rounds == 1:
+            out("然后运行：%s（第 2 轮核验）" % st.script_command("check"))
+        else:
+            out("把以上未解错误改好写入 %s 后，直接运行：%s（finalize 会自动重新核验并出最终结果，不需再跑 check）"
+                % (fix, st.script_command("finalize")))
     elif review:
         out("下一步：写了修正稿就再运行一次 %s；没有要改的就运行 %s" % (
             st.script_command("check"), st.script_command("finalize")))
@@ -1224,6 +1228,24 @@ def cmd_finalize(args):
     out("[lt] finalize 完成。%s" % time_advice(state, is_finalize=True))
     out(canon["verification_text"])
     result_path = os.path.join(state["output_dir"], "result.json")
+    # Remove any stray temp file and verify result.json reads back as valid RFC-8259 JSON object.
+    stale_tmp = result_path + ".tmp"
+    if os.path.exists(stale_tmp):
+        try:
+            os.remove(stale_tmp)
+        except OSError:
+            pass
+    try:
+        with open(result_path, encoding="utf-8") as _fh:
+            _parsed = json.load(_fh)
+        if not isinstance(_parsed, dict):
+            raise ValueError("result.json root is not an object")
+    except Exception as exc:  # noqa: BLE001
+        out("! 警告：输出文件 %s 校验失败（%s），请检查后重试 finalize。" % (st.show(result_path), exc))
+    extra_out = sorted(name for name in os.listdir(state["output_dir"]) if name != "result.json") \
+        if os.path.isdir(state["output_dir"]) else []
+    if extra_out:
+        out("! 注意：输出目录存在多余文件（%s），请确认仅保留符合要求的产物。" % "、".join(extra_out[:6]))
     out("输出文件（输出目录只放这一个）：")
     out("  %s — 结构化结果（含 case_id 与全部契约字段），%.0f KB" % (
         st.show(result_path), os.path.getsize(result_path) / 1000.0))
@@ -1236,7 +1258,7 @@ def cmd_finalize(args):
         out("契约字段：%s" % "；".join("%s←%s" % (item["field"], item["provider"] or "未填") for item in contract))
         if unfilled:
             ef_path = st.show(os.path.join(state["work_dir"], "extra_fields.json"))
-            sample_obj = json.dumps({k: "<请按任务说明如实填写>" for k in unfilled[:6]}, ensure_ascii=False)
+            sample_obj = json.dumps({k: "<请按任务说明如实填写>" for k in unfilled[:6]}, ensure_ascii=False, allow_nan=False)
             out("★ 这些契约字段脚本无法自动填写：%s。请直接写入 %s（模板：%s），再运行一次 finalize。"
                 % ("、".join(unfilled), ef_path, sample_obj))
     if extra_problem:

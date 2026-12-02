@@ -5,7 +5,7 @@ Only the Python standard library is required.
 import math
 import re
 
-__version__ = "1.4.0"
+__version__ = "1.5.0"
 SKILL_NAME = "weekly-skill"
 
 
@@ -252,7 +252,7 @@ def split_sentences(text, lang=None):
 
 _TERMINAL_RE = re.compile(
     r"[.!?\u3002\uff01\uff1f:\uff1a;\uff1b][\"'\u201d\u2019)\]\u300d\uff09]*"
-    r"(\s*(\[[\d,\-\u2013\u2014 ]+\]|[" + _SUPER_RUN + r",\uff0c]+))?\s*$")
+    r"(\s*(\[[\d,\-\u2013\u2014 ]+\]|[" + _SUPER_RUN + r"][" + _SUPER_RUN + r",\uff0c]*))?\s*$")
 
 
 def ends_sentence(text):

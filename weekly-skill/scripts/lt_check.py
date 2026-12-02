@@ -3,6 +3,7 @@
 Only the Python standard library is required.
 """
 import csv
+import difflib
 import io
 import json
 import os
@@ -90,10 +91,11 @@ _SPLITTERS = ("\t", " => ", "=>", " -> ", "->", "\u2192", " = ", "\uff1d", "\uff
 _TERM_DASHES = "\u2010\u2011\u2012\u2013\u2212"
 _TERM_JOIN = r"[\s\-" + _TERM_DASHES + r"]+"
 _DASH_FOLD = {ord(char): "-" for char in _TERM_DASHES}
+_APOS_FOLD = {ord("\u2018"): "'", ord("\u2019"): "'", ord("\u2032"): "'", ord("\uff07"): "'"}
 
 
 def norm_key(term):
-    return re.sub(_TERM_JOIN, " ", term.strip().lower())
+    return re.sub(_TERM_JOIN, " ", term.translate(_APOS_FOLD).strip().lower())
 
 
 def _entry(source, target="", note="", avoid=(), origin="agent"):
@@ -109,6 +111,7 @@ def parse_glossary_text(text, origin="agent"):
     """Parse glossary lines in any supported form. Returns (entries, problems)."""
     entries = []
     problems = []
+    col_roles = []
     for number, raw in enumerate(text.replace("\r", "").split("\n"), 1):
         line = raw.strip()
         if not line or line.startswith("#") or line.startswith("//"):
@@ -143,18 +146,30 @@ def parse_glossary_text(text, origin="agent"):
         low = cells[0].lower()
         if low in ("source", "term", "english", "en", "原文", "术语", "英文", "英文术语", "source_term") and \
                 len(cells) > 1:
+            col_roles = []
+            for hdr in cells:
+                hl = hdr.strip().lower()
+                if re.match(r"^(avoid|forbid|forbidden|variants?|避免|禁用|勿用|不用)", hl):
+                    col_roles.append("avoid")
+                elif re.match(r"^(note|basis|remark|备注|说明|依据|注)", hl):
+                    col_roles.append("note")
+                else:
+                    col_roles.append("")
             continue                                   # header row
         source = cells[0].strip("`*\"\u201c\u201d ")
         target = cells[1].strip("`*\"\u201c\u201d ") if len(cells) > 1 else ""
         note = ""
         avoid = []
-        for cell in cells[2:]:
+        for idx_c, cell in enumerate(cells[2:], 2):
             cell = cell.strip()
             lowered = cell.lower()
+            role = col_roles[idx_c] if idx_c < len(col_roles) else ""
             if re.match(r"^(avoid|forbid|forbidden|variants?|避免|禁用|勿用|不用)\s*[:\uff1a]", lowered):
                 avoid.extend(_split_avoid(cell.split(":", 1)[-1] if ":" in cell else cell.split("\uff1a", 1)[-1]))
             elif re.match(r"^(note|basis|remark|备注|说明|依据|注)\s*[:\uff1a]", lowered):
                 note = (note + " " + re.split(r"[:\uff1a]", cell, maxsplit=1)[-1]).strip()
+            elif role == "avoid" and cell:
+                avoid.extend(_split_avoid(cell))
             elif cell:
                 note = (note + " " + cell).strip()
         if not target:
@@ -213,11 +228,29 @@ def load_glossary_file(path, origin="case"):
             return []
     if ext == ".csv":
         entries = []
+        col_roles = []
         for row in csv.reader(io.StringIO(text)):
             if len(row) >= 2 and row[0].strip() and row[1].strip():
-                if row[0].strip().lower() in ("source", "term", "english", "en", "原文", "术语"):
+                if row[0].strip().lower() in ("source", "term", "english", "en", "原文", "术语", "英文", "英文术语", "source_term"):
+                    col_roles = [
+                        "avoid" if re.match(r"^(avoid|forbid|forbidden|variants?|避免|禁用|勿用|不用)", c.strip().lower())
+                        else ("note" if re.match(r"^(note|basis|remark|备注|说明|依据|注)", c.strip().lower()) else "")
+                        for c in row
+                    ]
                     continue
-                entries.append(_entry(row[0], row[1], row[2] if len(row) > 2 else "", (), origin))
+                note = ""
+                avoid = []
+                for idx_c, cell in enumerate(row[2:], 2):
+                    cell = cell.strip()
+                    if not cell:
+                        continue
+                    role = col_roles[idx_c] if idx_c < len(col_roles) else ""
+                    if role == "avoid" or re.match(r"^(avoid|forbid|forbidden|避免|禁用)\s*[:\uff1a]", cell, re.I):
+                        val = re.split(r"[:\uff1a]", cell, maxsplit=1)[-1] if (":" in cell or "\uff1a" in cell) and role != "avoid" else cell
+                        avoid.extend(_split_avoid(val))
+                    else:
+                        note = (note + " " + cell).strip()
+                entries.append(_entry(row[0], row[1], note, avoid, origin))
         return entries
     return parse_glossary_text(text, origin)[0]
 
@@ -239,7 +272,7 @@ def format_glossary(entries):
 
 def _source_pattern(term):
     """Regular expression that finds a source term with its plural and hyphen variants."""
-    term = term.strip()
+    term = term.translate(_APOS_FOLD).strip()
     if cjk_count(term):
         return re.compile(re.escape(term))
     tokens = [t for t in re.split(_TERM_JOIN, term) if t]
@@ -272,7 +305,7 @@ class Matcher(object):
 
     def find(self, text):
         """Return [(entry, count)] for the terms found in `text`."""
-        work = text
+        work = text.translate(_APOS_FOLD)
         found = []
         for entry, pattern in self.patterns:
             if pattern is None:
@@ -887,7 +920,7 @@ NEGATION_CUES = (
      r"\bno longer\b|\bnon[- ]", "不|未|无|非|没|否|勿|莫|缺乏|缺少|难以|失败|不能|无法|不再|几乎不|尚未", "negation"),
     (r"\bonly\b|\bsolely\b|\bexclusively\b|\bmerely\b", "仅|只|唯一|单纯|专门|才", "restriction"),
     (r"\bunless\b|\bexcept\b|\bother than\b|\bapart from\b|\bexcluding\b", "除非|除了|除|以外|之外|不包括|否则", "exception"),
-    (r"\bat least\b|\bno less than\b|\bnot less than\b|\bminimum\b", "至少|不少于|不低于|不小于|最少|最低|以上", "lower bound"),
+    (r"\bat least\b|\bno less than\b|\bnot less than\b|\bminimum\b", "至少|不少于|不低于|不小于|最少|最低|最小|下限|以上", "lower bound"),
     (r"\bat most\b|\bno more than\b|\bnot more than\b|\bup to\b|\bmaximum\b|\bnot exceed", "至多|最多|不超过|不大于|不高于|高达|可达|最高|最大|以内|以下|上限", "upper bound"),
     (r"\bless than\b|\bfewer than\b|\blower than\b|\bsmaller than\b",
      "小于|少于|低于|不足|不到|以下|之下|不及|不如|逊", "less than"),
@@ -1764,6 +1797,24 @@ def _length(source, target, target_lang):
     return issues, round(ratio, 2)
 
 
+def _duplicate_sentences(source_sentences, target_sentences):
+    """Catch accidental adjacent duplicate sentences (e.g. model appending a revised copy in fix_NN.txt)."""
+    if len(target_sentences) < 2 or len(target_sentences) <= len(source_sentences):
+        return []
+    issues = []
+    for idx in range(len(target_sentences) - 1):
+        c1 = re.sub(r"[\s\W_]+", "", target_sentences[idx].lower())
+        c2 = re.sub(r"[\s\W_]+", "", target_sentences[idx + 1].lower())
+        if len(c1) < 12 or len(c2) < 12:
+            continue
+        if difflib.SequenceMatcher(None, c1, c2).ratio() >= 0.70:
+            issues.append(_issue(
+                "warn", "duplicate_sentence",
+                "译文第 %d、%d 句高度重复，疑似修订或生成时多写了一句重复译文，请合并删去多余一句"
+                % (idx + 1, idx + 2)))
+    return issues
+
+
 def check_segment(segment, translation, matcher, target_lang, notes=None, key_acronyms=None, seen_brackets=None):
     """Check one segment. Returns a result dict; `result["translation"]` may hold a backfilled text.
 
@@ -1846,6 +1897,7 @@ def check_segment(segment, translation, matcher, target_lang, notes=None, key_ac
             result["issues"].append(_issue(
                 "warn", "sentences", "原文 %d 句在译文中合并为 %d 句，请确认无漏译"
                 % (len(source_sentences), len(target_sentences))))
+        result["issues"].extend(_duplicate_sentences(source_sentences, target_sentences))
     acknowledged = set()
     for note in notes or []:
         if note.get("type") == "ack":

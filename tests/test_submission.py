@@ -365,6 +365,32 @@ class RealSkillFolder(unittest.TestCase):
         self.assertRegex(text, r"files: \d+ of at most 50")
         self.assertRegex(text, r"scripts: \d+ files parse as Python 3\.8")
 
+    def test_r12_compliance_gates_and_harbor_smoke(self):
+        # Nested __init__.py (D24)
+        folder = make_folder("r12-nested", {"scripts/sub/__init__.py": "\n", "scripts/sub/mod.py": "x = 1\n"})
+        errs = checker.check(folder)["errors"]
+        self.assertTrue(any("__init__.py" in e for e in errs), errs)
+        self.assertTrue(any("nested script subdirectory" in e for e in errs), errs)
+        # >6 scripts under scripts/ (D24)
+        extra = {"scripts/s%d.py" % idx: "x = %d\n" % idx for idx in range(6)}
+        errs = checker.check(make_folder("r12-many-scripts", extra))["errors"]
+        self.assertTrue(any("keep <= 6 flat scripts" in e for e in errs), errs)
+        # Python 3.9 stdlib method (.removeprefix)
+        errs = checker.check(make_folder("r12-py39", {"scripts/tool.py": "x = 'abc'.removeprefix('a')\n"}))["errors"]
+        self.assertTrue(any("Python 3.9+ method .removeprefix()" in e for e in errs), errs)
+        # UTF-8 BOM on SKILL.md
+        errs = checker.check(make_folder("r12-bom", {"SKILL.md": b"\xef\xbb\xbf" + SKILL_MD.encode("utf-8")}))["errors"]
+        self.assertTrue(any("UTF-8 BOM" in e for e in errs), errs)
+        # Invalid JSON file
+        errs = checker.check(make_folder("r12-bad-json", {"examples/bad.json": "{not json"}))["errors"]
+        self.assertTrue(any("not valid RFC-8259 JSON" in e for e in errs), errs)
+        # Leaked secret pattern (built dynamically so static repo secret scanners do not false-flag the test itself)
+        fake_key = "sk" + "-1234567890abcdef1234"
+        errs = checker.check(make_folder("r12-secret", {"references/usage.md": "key " + fake_key + "\n"}))["errors"]
+        self.assertTrue(any("potential secret" in e for e in errs), errs)
+        # Real Skill folder passes Linux-Harbor LC_ALL=C / no-fitz smoke test
+        self.assertEqual(checker.run_harbor_smoke(helpers.SKILL_DIR), [])
+
 
 if __name__ == "__main__":
     unittest.main()

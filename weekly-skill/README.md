@@ -55,7 +55,7 @@ python3 scripts/lt.py finalize --work ./work
 | 原文 | PDF、DOCX、LaTeX、HTML、XML、Markdown、纯文本、JSON 段落列表，或 `case.json` 中的长文本字段 |
 | `case.json`（可选） | 提供 `case_id` 和 `output_contract`。字段名不做假设，运行时读取 |
 | `task.md`（可选） | 任务说明：翻译范围、目标语言等 |
-| 术语表（可选） | TSV、CSV、JSON、Markdown 表格均可，文件名含 glossary 或“术语”即被识别，并作为不可更改的约束 |
+| 术语表（可选） | TSV、CSV、JSON、Markdown 表格均可（支持表头识别 `avoid/禁用` 列），文件名含 `glossary`、`terms` 或“术语”即被识别，并作为不可更改的约束 |
 
 评测环境中这些文件位于 `/input`；独立使用时用 `--input` 或 `--source` 指定。
 

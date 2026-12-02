@@ -598,6 +598,43 @@ class TranslationFiles(unittest.TestCase):
         self.assertNotIn("mm penetration depth", cands)
         self.assertIn("penetration depth", cands)
 
+    def test_v150_e7_personal_audit_fixes(self):
+        # E7a: adjacent duplicate-sentence catcher catches LLM fix_NN append glitches
+        seg = {
+            "id": "P020", "kind": "paragraph", "translate": True,
+            "text": "Prompt-Engineering Defenses. These in-LLM approaches rely on instruction-following ability to override the injection, the capability that attackers exploit.",
+            "sentences": [
+                "Prompt-Engineering Defenses.",
+                "These in-LLM approaches rely on instruction-following ability to override the injection, the capability that attackers exploit.",
+            ],
+        }
+        dup_tr = ("提示工程防御。这些模型内方法依赖模型遵循指令的能力来压制注入，而攻击者恰恰利用了这种能力。"
+                  "这里的模型内方法依赖 LLM 遵循指令的能力以压制注入，而攻击者正是利用了该能力。")
+        ok_tr = "提示工程防御。这些 LLM 内部方法依赖模型遵循指令的能力来压制注入，而攻击者恰恰利用了这种能力。"
+        r_dup = verify.check_segment(seg, dup_tr, None, "zh")
+        r_ok = verify.check_segment(seg, ok_tr, None, "zh")
+        self.assertTrue(any(i["kind"] == "duplicate_sentence" for i in r_dup["issues"]), r_dup["issues"])
+        self.assertFalse(any(i["kind"] == "duplicate_sentence" for i in r_ok["issues"]), r_ok["issues"])
+
+        # E7b: straight ASCII apostrophe in glossary matches typographic curly apostrophe in PDF text
+        entries = [{"source": "user's query", "target": "用户查询", "avoid": [], "note": "", "origin": "agent"}]
+        matcher = terms.Matcher(entries)
+        hits = matcher.find("We maximize relevance to the user\u2019s query in retrieval.")
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0][1], 1)
+        self.assertEqual(terms.norm_key("user\u2019s query"), terms.norm_key("user's query"))
+
+        # E7c: 'minimum' translated as '最小'/'下限' must NOT emit bogus lower-bound warning
+        self.assertEqual(invariants.negation_findings(
+            "Each span reaches a minimum length of 50 characters.",
+            "每个片段达到最小长度 50 字符。", "zh"), [])
+
+        # E7d: ends_sentence does NOT treat trailing comma after abbreviation ('Hu et al.,') as sentence end
+        import lt_text
+        self.assertFalse(lt_text.ends_sentence("More recent detectors exploit signals (Hung et al., 2025; Hu et al.,"))
+        self.assertFalse(lt_text.ends_sentence("For example, e.g.,"))
+        self.assertTrue(lt_text.ends_sentence("Previous work studied this.\u00b2,\u00b3"))
+
 
 if __name__ == "__main__":
     unittest.main()

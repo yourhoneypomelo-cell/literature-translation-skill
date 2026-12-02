@@ -1056,6 +1056,94 @@ class UnrecognisedContract(unittest.TestCase):
         self.assertTrue(any(isinstance(u, dict) and u.get("type") == "material_conflict" for u in res2["uncertainty"]))
         self.assertTrue(any(isinstance(u, dict) and "agent added note" in u.get("text", "") for u in res2["uncertainty"]))
 
+    def test_v150_qa_contract_anti_hijack_tables_provider_and_external_glossary_avoid(self):
+        # E2: QA 'issues' with error/fix hint and 'revision_items' stay None; 'tables' maps to real tables.
+        self.assertIsNone(assemble.provider_for("issues", "array of translation errors with severity and suggested_fix"))
+        self.assertEqual(assemble.provider_for("issues", "array of open uncertainties"), "uncertainty")
+        self.assertIsNone(assemble.provider_for("revision_items", "array of revised paragraphs with before/after diff"))
+        self.assertEqual(assemble.provider_for("revision_history", ""), "change_records")
+        self.assertEqual(assemble.provider_for("tables", "array of translated tables"), "tables")
+        self.assertEqual(assemble.provider_for("captions", "array of figure and table captions"), "captions")
+
+        # E3: external glossary.csv avoid column and terms.txt discovery.
+        base = helpers.scratch("v150-ext-glossary")
+        helpers.write(os.path.join(base, "paper.md"), "# Title\n\nIndirect prompt injection threatens retrieval.\n")
+        helpers.write(os.path.join(base, "glossary.csv"),
+                      "source,target,avoid,note\nindirect prompt injection,间接提示注入,间接提示词注入; 隐式注入,case\n")
+        helpers.write(os.path.join(base, "terms.txt"), "retrieval => 检索\n")
+        mat = assemble.discover_materials(base, {"case_id": "g-v150"})
+        names = sorted(os.path.basename(g["path"]) for g in mat["glossaries"])
+        self.assertEqual(names, ["glossary.csv", "terms.txt"])
+        entries, _ = assemble.case_glossary_entries(mat)
+        by_src = {e["source"].lower(): e for e in entries}
+        self.assertEqual(by_src["indirect prompt injection"]["avoid"], ["间接提示词注入", "隐式注入"])
+        self.assertEqual(by_src["indirect prompt injection"]["note"], "case")
+        self.assertEqual(by_src["retrieval"]["target"], "检索")
+
+    def test_v150_r12_compliance_placeholder_reject_status_guard_and_nan_sanitize(self):
+        # R12/D32: placeholder extra_fields must NOT mark required fields filled or produce status=success;
+        # extra_fields cannot spoof status=success when partial; NaN/Inf floats sanitize to valid RFC-8259 JSON;
+        # typed extra_fields coerce single object -> array when contract declares type=array.
+        case = {
+            "case_id": "r12-compliance-01",
+            "target_language": "zh",
+            "output_contract": {
+                "case_id": {"type": "string"},
+                "bilingual_alignment": {"type": "array"},
+                "answer_summary": {"type": "string", "description": "main finding summary"},
+                "issues": {"type": "array", "description": "translation error list with severity and suggested_fix"},
+                "status": {"type": "string", "enum": ["completed", "partial", "failed"]},
+            },
+        }
+        i, w, o = make_case("v150-r12-compliance", case=case)
+        run_lt(["prepare"], i, w, o)
+        segs = read_json(os.path.join(w, "segments.json"))["segments"]
+        write(os.path.join(w, "glossary.txt"), "graphene oxide => 氧化石墨烯\nreverse osmosis => 反渗透\n")
+        run_lt(["next"], i, w, o)
+        write(os.path.join(w, "tr", "batch_01.txt"), translation_file(helpers.translate_sample(segs)))
+        # Supply literal template placeholder + attempt to spoof status="completed" -> MUST stay partial!
+        write(os.path.join(w, "extra_fields.json"), json.dumps({
+            "answer_summary": "<请按任务说明如实填写>",
+            "issues": None,
+            "status": "completed",
+        }, ensure_ascii=False))
+        rc1, txt1 = run_lt(["finalize"], i, w, o)
+        self.assertEqual(rc1, 0, txt1)
+        res1 = read_json(os.path.join(o, "result.json"))
+        self.assertEqual(res1["status"], "partial")
+        self.assertEqual(res1["status_detail"]["state"], "partial")
+        self.assertEqual(os.listdir(o), ["result.json"])
+        # Now provide real answer_summary and a single dict for typed array field `issues` -> coerced to [dict] and completed!
+        write(os.path.join(w, "extra_fields.json"), json.dumps({
+            "answer_summary": "氧化石墨烯膜具有高通量与高截留率。",
+            "issues": {"id": "P003", "severity": "minor", "suggested_fix": "ok"},
+        }, ensure_ascii=False))
+        rc2, txt2 = run_lt(["finalize"], i, w, o)
+        self.assertEqual(rc2, 0, txt2)
+        res2 = read_json(os.path.join(o, "result.json"))
+        self.assertEqual(res2["status"], "completed")
+        self.assertIsInstance(res2["issues"], list)
+        self.assertEqual(len(res2["issues"]), 1)
+        # Verify write_result sanitizes NaN/Infinity into strict RFC-8259 JSON.
+        nan_out = os.path.join(o, "nan_check.json")
+        assemble.write_result(nan_out, {"case_id": "nan", "score": float("nan"), "inf": float("inf")})
+        def _reject(tok):
+            raise ValueError("bad token " + tok)
+        with open(nan_out, encoding="utf-8") as fh:
+            parsed = json.loads(fh.read(), parse_constant=_reject)
+        self.assertIsNone(parsed["score"])
+        self.assertIsNone(parsed["inf"])
+        os.remove(nan_out)
+        # Verify status_word maps cannot_judge/refused -> 'failed' when contract enum is ['completed','partial','failed'],
+        # and _as_type converts numeric string '0.95' / '21' for number/integer contract fields.
+        enum_field = {"name": "status", "type": "string", "enum": ["completed", "partial", "failed"]}
+        self.assertEqual(assemble.status_word("success", enum_field), "completed")
+        self.assertEqual(assemble.status_word("partial", enum_field), "partial")
+        self.assertEqual(assemble.status_word("cannot_judge", enum_field), "failed")
+        self.assertEqual(assemble.status_word("refused", enum_field), "failed")
+        self.assertEqual(assemble._as_type("0.95", "number"), 0.95)
+        self.assertEqual(assemble._as_type("21", "integer"), 21)
+
 
 if __name__ == "__main__":
     unittest.main()

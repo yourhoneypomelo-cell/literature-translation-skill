@@ -3,6 +3,7 @@
 Only the Python standard library is required.
 """
 import json
+import math
 import os
 import re
 import sys
@@ -21,7 +22,7 @@ CONTRACT_KEY_RE = re.compile(
     r"^(output[_\- ]?contract|output[_\- ]?schema|output[_\- ]?spec|output[_\- ]?format|expected[_\- ]?outputs?|"
     r"required[_\- ]?outputs?|required[_\- ]?fields|result[_\- ]?schema|result[_\- ]?contract|deliverables?|"
     r"outputs?|contract|schema|json[_\- ]?schema)$", re.I)
-GLOSSARY_NAME_RE = re.compile(r"glossar|terminolog|termbase|term[_\- ]?(list|table|base|bank)|术语|词表|词汇表", re.I)
+GLOSSARY_NAME_RE = re.compile(r"glossar|terminolog|termbase|term[_\- ]?(list|table|base|bank)|(?:^|[_\-/ ])terms?(?:[_\-. ]|$)|术语|词表|词汇表", re.I)
 GLOSSARY_KEY_RE = re.compile(r"^(glossary|terminology|terms?|term[_\- ]?(list|table|base)|术语表?|词表)$", re.I)
 SKIP_NAME_RE = re.compile(r"^(case\.json|task\.md|readme(\..*)?|resources\.ya?ml|license.*|result\.json)$", re.I)
 SOURCE_KEY_RE = re.compile(r"paper|source|material|document|article|pdf|text|content|manuscript|excerpt|passage|body|paragraphs?|sections?|原文|文献|材料|论文|摘录|节选|正文", re.I)
@@ -122,7 +123,7 @@ def _hint_text(value):
     if isinstance(value, (int, float, bool)) or value is None:
         return ""
     try:
-        return json.dumps(value, ensure_ascii=False)[:400]
+        return json.dumps(_sanitize_json(value), ensure_ascii=False, allow_nan=False)[:400]
     except (TypeError, ValueError):
         return ""
 
@@ -507,8 +508,8 @@ def detect_target(task_text, case, source_lang):
                 if re.search(r"en|english|英文|英语", low):
                     return "en", "case.json 字段 %s" % key
         try:
-            blob += "\n" + json.dumps({k: v for k, v in case.items() if isinstance(v, (str, int, float))},
-                                      ensure_ascii=False)[:6000]
+            blob += "\n" + json.dumps(_sanitize_json({k: v for k, v in case.items() if isinstance(v, (str, int, float))}),
+                                      ensure_ascii=False, allow_nan=False)[:6000]
         except (TypeError, ValueError):
             pass
     for lang, pattern in TARGET_HINTS:
@@ -637,13 +638,15 @@ FIELD_RULES = (
     ("evidence", r"evidence|locat|anchor|证据|定位|依据|source[_\- ]?(map|refs?|spans?|links?)$",
      r"证据|定位|evidence|location"),
     ("sources", r"sources?$|provenance|出处|来源|materials?$|inputs?$", r"来源|出处|provenance"),
-    ("change_records", r"change|revision|history|changelog|edits?$|modif|修改|变更|修订", r"修改记录|变更|change"),
+    ("change_records", r"change[_\- ]?records?|changelog|change[_\- ]?log|revision[_\- ]?history|"
+                       r"edit[_\- ]?history|^history$|修改记录|变更记录|修订记录", r"修改记录|变更记录|changelog"),
     ("limits", r"limit|caveat|boundar|constraint|known[_\- ]?issues|限制|边界|局限", r"限制|边界|limit"),
     ("metrics", r"metric|statistic|^stats?$|rates?$|coverage|指标|统计|覆盖率", None),
     ("formulas", r"formula|equation|公式", None),
     ("citations", r"citation|cite|reference[_\- ]?marker|引用标记|引用", None),
     ("references", r"^references?$|bibliograph|参考文献", None),
-    ("captions", r"caption|figure|table|题注|图表", None),
+    ("tables", r"^(?:translated[_\- ]?)?tables?$|表格列表|译表", None),
+    ("captions", r"caption|figure|题注|图注|表注|图表", None),
     ("languages", r"lang|语言|语种", None),
     ("title", r"^title$|标题", None),
     ("artifacts", r"artifact|artefact|files?$|attachment|output[_\- ]?(files?|paths?|dir)|产物|文件", None),
@@ -667,8 +670,9 @@ STATUS_WORDS = (
     ("cannot_judge", ("cannot_judge", "cannot-judge", "cannotjudge", "unable_to_judge", "unable", "undetermined",
                       "indeterminate", "cannot_determine", "insufficient", "unknown", "无法判断", "不能判断", "无法确定")),
     ("partial", ("partial", "partially", "partial_success", "incomplete", "部分完成", "部分")),
-    ("success", ("success", "succeeded", "successful", "ok", "completed", "complete", "done", "成功", "完成")),
+    ("success", ("success", "succeeded", "successful", "ok", "completed", "complete", "done", "passed", "pass", "finished", "成功", "完成")),
 )
+_FAILED_FALLBACK_WORDS = ("failed", "fail", "error", "unreadable", "失败")
 RESERVED_FIELDS = ("case_id", "skill_output", "status_detail")
 # The large parts of the result, and the keys under which our own objects hold them. A part is written
 # once: when a member the contract names carries it, our own key for it is left out.
@@ -680,23 +684,45 @@ PLACEHOLDER_REASON = "脚本无法自动生成该契约字段，执行 Agent 也
 LINE_LIMIT = 120                   # in result.json a list or an object shorter than this stays on one line
 
 
+def _sanitize_json(value):
+    """Replace non-finite floats (NaN/Infinity) with None so output is always strict RFC-8259 JSON."""
+    if isinstance(value, float):
+        return None if (math.isnan(value) or math.isinf(value)) else value
+    if isinstance(value, dict):
+        return {str(k): _sanitize_json(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitize_json(item) for item in value]
+    if isinstance(value, tuple):
+        return [_sanitize_json(item) for item in value]
+    return value
+
+
 def atomic_write(path, text):
     folder = os.path.dirname(path)
     if folder:
         os.makedirs(folder, exist_ok=True)
     temp = path + ".tmp"
-    with open(temp, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(text)
-    os.replace(temp, path)
+    try:
+        with open(temp, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+        os.replace(temp, path)
+    except Exception:
+        try:
+            if os.path.exists(temp):
+                os.remove(temp)
+        except OSError:
+            pass
+        raise
 
 
 def write_json(path, value):
     """Write a file of the work folder: indented, for a person or an agent who opens it."""
-    atomic_write(path, json.dumps(value, ensure_ascii=False, indent=1) + "\n")
+    clean = _sanitize_json(value)
+    atomic_write(path, json.dumps(clean, ensure_ascii=False, indent=1, allow_nan=False) + "\n")
 
 
 def _flat(value):
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return json.dumps(_sanitize_json(value), ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
 def _opened(value, depth):
@@ -716,11 +742,22 @@ def result_text(value):
     line still finds a paragraph, because the record of a paragraph is one line. An object field is
     opened the same way, so that a paragraph list inside it is written like one at the top.
     """
-    return _opened(value, 0) + "\n"
+    return _opened(_sanitize_json(value), 0) + "\n"
 
 
 def write_result(path, value):
-    atomic_write(path, result_text(value))
+    rendered = result_text(value)
+    # Self-verify strict RFC-8259 JSON before touching /app/output/result.json.
+    parsed = json.loads(rendered)
+    if not isinstance(parsed, dict):
+        raise ValueError("result.json root must be a JSON object")
+    atomic_write(path, rendered)
+    stale_tmp = path + ".tmp"
+    if os.path.exists(stale_tmp):
+        try:
+            os.remove(stale_tmp)
+        except OSError:
+            pass
 
 
 def location(segment):
@@ -1005,7 +1042,7 @@ def _as_type(value, wanted, fallback_text=None):
             return value
         if fallback_text is not None:
             return fallback_text
-        return json.dumps(value, ensure_ascii=False)
+        return json.dumps(_sanitize_json(value), ensure_ascii=False, allow_nan=False)
     if wanted == "array":
         if isinstance(value, list):
             return value
@@ -1019,8 +1056,17 @@ def _as_type(value, wanted, fallback_text=None):
             return {"items": value}
         return {"value": value}
     if wanted in ("number", "integer"):
-        if isinstance(value, (int, float)):
+        if isinstance(value, bool):
             return value
+        if isinstance(value, (int, float)):
+            return int(value) if wanted == "integer" and float(value).is_integer() else value
+        if isinstance(value, str):
+            try:
+                num = float(value.strip())
+                if not (math.isnan(num) or math.isinf(num)):
+                    return int(num) if wanted == "integer" and num.is_integer() else num
+            except ValueError:
+                pass
         return value
     if wanted == "boolean":
         return bool(value)
@@ -1052,6 +1098,11 @@ def provider_for(name, hint=""):
             return "notes" if prefix and _RUN_WORDS_RE.match(prefix) else None
         else:
             return None                       # a conclusion, a score or a count: the agent writes it
+    if low == "issues" and hint and re.search(
+        r"error|defect|bug|mistake|mistranslat|severity|suggested[_\- ]?fix|错误|缺陷|误译|漏译|修改建议",
+        hint, re.I,
+    ):
+        return None
     for key, pattern, _ in FIELD_RULES:
         if re.search(pattern, low, re.I):
             return key
@@ -1095,11 +1146,19 @@ def status_word(state, field):
         options = [part.strip("\"'`()\uff08\uff09[]:\uff1a.\u3002") for part in
                    re.split(r"[|/,;\uff0c\u3001\uff1b\u6216\s]+", hint)]
     found = {}
+    failed_opt = None
     for option in options:
         kind = _status_kind(option)
         if kind and kind not in found:
             found[kind] = option
-    return found[state] if len(found) >= 2 and state in found else state
+        elif failed_opt is None and str(option).strip().lower() in _FAILED_FALLBACK_WORDS:
+            failed_opt = option
+    if len(found) >= 2:
+        if state in found:
+            return found[state]
+        if state in ("cannot_judge", "refused") and failed_opt is not None:
+            return failed_opt
+    return state
 
 
 def _basis_text(pair):
@@ -1310,6 +1369,23 @@ def _merge_uncertainty_extra(base_items, extra_items):
 
 
 _EVIDENCE_QUOTE_HINT_RE = re.compile(r"quote|excerpt|snippet|verbatim|摘录|引文|原句", re.I)
+_PLACEHOLDER_STR_RE = re.compile(
+    r"^(?:<[^<>]{1,60}>|TODO|TBD|FIXME|N/A|not[_\- ]?provided|placeholder|待填|请按任务说明如实填写|未提供)$", re.I)
+
+
+def _is_placeholder_extra(value):
+    """True when an agent-supplied extra_fields.json value is empty/null/template placeholder."""
+    if value is None:
+        return True
+    if isinstance(value, str):
+        s = value.strip()
+        return (not s) or bool(_PLACEHOLDER_STR_RE.match(s))
+    if isinstance(value, dict):
+        if not value:
+            return True
+        if str(value.get("status") or "").strip().lower() == "not_provided":
+            return True
+    return False
 
 
 def _fill_field(field, canon, extra, prefix=""):
@@ -1318,11 +1394,21 @@ def _fill_field(field, canon, extra, prefix=""):
     path = prefix + name
     provider = provider_for(name, field.get("hint"))
     if path in extra:
-        if provider == "uncertainty" and isinstance(extra[path], list) and isinstance(canon.get("uncertainty"), list):
-            merged = _merge_uncertainty_extra(canon["uncertainty"], extra[path])
-            return merged, {"field": path, "filled_by": "agent+skill", "provider": "uncertainty+extra_fields.json",
-                            "missing": [], "carries": []}
-        return extra[path], {"field": path, "filled_by": "agent", "provider": "extra_fields.json", "missing": []}
+        raw_extra = extra[path]
+        # Never let extra_fields.json spoof status="success" when the pipeline status is not success,
+        # nor override a contract status enum with an unvalidated value.
+        if provider == "status":
+            pipe_state = (canon.get("status") or {}).get("state")
+            if pipe_state != "success":
+                raw_extra = None
+        if not _is_placeholder_extra(raw_extra):
+            if provider == "uncertainty" and isinstance(raw_extra, list) and isinstance(canon.get("uncertainty"), list):
+                merged = _merge_uncertainty_extra(canon["uncertainty"], raw_extra)
+                return merged, {"field": path, "filled_by": "agent+skill", "provider": "uncertainty+extra_fields.json",
+                                "missing": [], "carries": []}
+            wanted = field.get("type")
+            shaped = _as_type(raw_extra, wanted) if wanted in ("string", "array", "object", "boolean", "number", "integer") else raw_extra
+            return shaped, {"field": path, "filled_by": "agent", "provider": "extra_fields.json", "missing": []}
     if provider is not None and provider not in canon:
         provider = None
     child_fields = field.get("fields") or []
@@ -1512,6 +1598,12 @@ def build_result(context):
         "formulas": formulas,
         "citations": citation_rows,
         "references": references,
+        "tables": [{"id": p["id"], "location": p["location"], "page": p["page"], "state": p["state"],
+                    "source": p["source"], "translation": p["translation"]} for p in pairs if p["kind"] == "table"],
+        "tables_text": "\n\n".join(
+            "[%s %s]\n%s" % (p["id"], p["location"] or "", p["translation"] or p["source"])
+            for p in pairs if p["kind"] == "table"
+        ),
         "captions": captions,
         "languages": {"source": context.get("source_lang"), "target": context["target_lang"]},
         "title": {"source": title_pair["source"], "translation": title_pair["translation"]} if title_pair else None,

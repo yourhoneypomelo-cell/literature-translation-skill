@@ -60,16 +60,16 @@ weekly-skill/
 | 想做的事 | 改哪里 |
 | --- | --- |
 | 增加学科术语 | `resources/seed_glossary.txt` 追加行：原文、译名、领域，制表符分隔 |
-| 增加单位及其中文名 | `scripts/lt_check.py` 的 `UNITS` |
-| 增加逻辑提示词 | `scripts/lt_check.py` 的 `NEGATION_CUES`、`ZH_NEGATION_CUES`：原文正则、译文对应词、类别 |
-| 增加图表编号的类别或中文说法 | `scripts/lt_check.py` 的 `REF_CLASSES` |
-| 调整长度比阈值 | `scripts/lt_check.py` 的 `_length` |
+| 增加单位及其中文名 | `scripts/lt.py` 的 `UNITS` |
+| 增加逻辑提示词 | `scripts/lt.py` 的 `NEGATION_CUES`、`ZH_NEGATION_CUES`：原文正则、译文对应词、类别 |
+| 增加图表编号的类别或中文说法 | `scripts/lt.py` 的 `REF_CLASSES` |
+| 调整长度比阈值 | `scripts/lt.py` 的 `_length` |
 | 认识新的小标题或参考文献标题 | `scripts/lt_intake.py` 的 `HEADING_NAME_RE`、`REFERENCES_RE` |
-| 认识新的契约字段名 | `scripts/lt_output.py` 的 `FIELD_RULES` |
+| 认识新的契约字段名 | `scripts/lt.py` 的 `FIELD_RULES` |
 | 调整每批字数 | `prepare --batch-chars N`，或 `scripts/lt.py` 的 `DEFAULT_BATCH_CHARS` |
-| 调整 `result.json` 的写法 | `scripts/lt_output.py` 的 `result_text`（换行与缩进）、`build_pairs`（每个段落对带哪些键） |
+| 调整 `result.json` 的写法 | `scripts/lt.py` 的 `result_text`（换行与缩进）、`build_pairs`（每个段落对带哪些键） |
 | 把报告写到别处 | `scripts/lt.py` 的 `REPORTS_FOLDER`、`REPORT_FILES` |
-| 调整时间与请求预算提示 | `scripts/lt_output.py` 的 `SOFT_STOP_SECONDS`、`HARD_STOP_SECONDS`、`SOFT_STOP_REQUESTS`、`HARD_STOP_REQUESTS` |
+| 调整时间与请求预算提示 | `scripts/lt.py` 的 `SOFT_STOP_SECONDS`、`HARD_STOP_SECONDS`、`SOFT_STOP_REQUESTS`、`HARD_STOP_REQUESTS` |
 | 支持新的材料格式 | 在 `scripts/lt_intake.py` 增加一个返回段落块列表的函数，并在 `extract_document` 中登记 |
 
 ## 测试

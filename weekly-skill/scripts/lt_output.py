@@ -11,7 +11,7 @@ import time
 
 from lt_check import load_glossary_file, parse_glossary_value
 from lt_intake import DOC_EXT, JSON_EXT, detect_type, read_text_file
-from lt_text import SKILL_NAME, __version__, cjk_count, shorten, split_sentences
+from lt_check import SKILL_NAME, __version__, cjk_count, shorten, split_sentences
 
 
 # ===========================================================================

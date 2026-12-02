@@ -45,7 +45,7 @@ weekly-skill/
 ├── README.md                    使用与方法说明
 ├── scripts/
 │   ├── lt.py                    命令行入口
-│   ├── lt_text.py               文本清理、语言判断、切句、断行接续、句级对齐
+│   ├── lt_check.py               文本清理、语言判断、切句、断行接续、句级对齐
 │   ├── lt_intake.py             PDF/DOCX/HTML/LaTeX/Markdown/文本/JSON/OCR 抽取与段落重建
 │   ├── lt_check.py              候选术语、术语锁定回填、保留项与核验指标
 │   └── lt_output.py             案例与输出契约发现、result.json 与报告组装、运行状态

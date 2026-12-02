@@ -33,8 +33,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lt_check  # noqa: E402
 import lt_intake  # noqa: E402
 import lt_output  # noqa: E402
-import lt_text  # noqa: E402
-from lt_text import __version__, guess_lang, shorten  # noqa: E402
+import lt_check as lt_text  # noqa: E402
+from lt_check import __version__, guess_lang, shorten  # noqa: E402
 
 aligner = lt_text
 extract = segment = lt_intake
@@ -43,8 +43,8 @@ assemble = caselib = st = lt_output
 
 SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RESOURCE_DIR = os.path.join(SKILL_DIR, "resources")
-DEFAULT_BATCH_CHARS = 6000
-MAX_BATCH_SEGMENTS = 15
+DEFAULT_BATCH_CHARS = 8000
+MAX_BATCH_SEGMENTS = 18
 WARN_LIST_LIMIT = 12               # paragraphs with warnings that `check` shows to the translator
 TITLE_WORDS = ("title", "\u6807\u9898", "\u9898\u76ee", "\u9898\u540d")   # scope --sections "Title;Abstract"
 REPORTS_FOLDER = "reports"         # under the work folder: what a person reads beside result.json

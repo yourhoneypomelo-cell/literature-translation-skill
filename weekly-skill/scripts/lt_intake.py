@@ -13,7 +13,7 @@ import time
 import xml.etree.ElementTree as ET
 import zipfile
 
-from lt_text import (
+from lt_check import (
     SUPERSCRIPT_REVERSE,
     cjk_count,
     ends_sentence,

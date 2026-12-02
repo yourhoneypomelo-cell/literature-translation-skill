@@ -890,6 +890,11 @@ NEGATION_CUES = (
     (r"\bbecause\b|\bdue to\b|\bowing to\b|\btherefore\b|\bthus\b|\bhence\b|\bconsequently\b|\bas a result\b|"
      r"\bresult(?:s|ed|ing)? in\b|\blead(?:s|ing)? to\b|\bled to\b",
      "因为|由于|因此|所以|因而|故|从而|导致|致使|使得|结果|引起|造成|源于|归因|于是|以致", "cause"),
+    (r"\bthe former\b", "前者|前一种|前一项|前者指", "former_referent"),
+    (r"\bthe latter\b", "后者|后一种|后一项|后者指", "latter_referent"),
+    (r"\bas opposed to\b", "而不是|而非|并非|而不|不是|相对|对比|相反", "contrast_choice"),
+    (r"\bin contrast\b|\bby contrast\b|\bconversely\b|\bon the other hand\b",
+     "相比之下|相反|反之|另一方面|而|对比|对照", "contrast"),
 )
 
 
@@ -897,6 +902,8 @@ CUE_LABEL = {
     "negation": "否定", "restriction": "限定（仅、只）", "exception": "例外条件（除非、除了）", "lower bound": "下限（至少）",
     "upper bound": "上限（至多、高达）", "less than": "比较（小于）", "more than": "比较（大于）", "approximation": "约数",
     "hedging": "推测或不确定", "respectively": "分别对应", "concession": "让步或转折", "cause": "因果",
+    "former_referent": "指代（前者）", "latter_referent": "指代（后者）",
+    "contrast_choice": "对照取舍（而非/而不是）", "contrast": "对比关系（相比之下/反之）",
 }
 
 
@@ -1395,8 +1402,8 @@ def compare(source_tokens, target_text, glossary_sources=(), source_text=None, g
 
 
 ZH_NEGATION_CUES = (
-    (r"不(?!超过|大于|高于|小于|少于|低于|仅|只|过)|未|无(?!论)|非(?!常)|没有|无法|不能|缺乏|缺少|难以|尚未",
-     r"\bnot\b|n't\b|\bno\b|\bnone\b|\bnever\b|\bneither\b|\bnor\b|\bwithout\b|\bcannot\b|\bfail|\bunable\b|\black|\bnon-|\babsent\b|\binsufficient\b|\bhardly\b|\bbarely\b|\binvalid\b|\bfree\b",
+    (r"不(?!超过|大于|高于|小于|少于|低于|仅|只|过)|未|无(?!论)|(?<!而)非(?!常)|没有|无法|不能|缺乏|缺少|难以|尚未",
+     r"\bnot\b|n't\b|\bno\b|\bnone\b|\bnever\b|\bneither\b|\bnor\b|\bwithout\b|\bcannot\b|\bfail|\bunable\b|\black|\bnon-|\babsent\b|\binsufficient\b|\bhardly\b|\bbarely\b|\binvalid\b|\bfree\b|\brather than\b|\binstead of\b",
      "negation"),
     (r"(?<!不)仅|(?<!不)只|唯一|单纯", r"\bonly\b|\bsolely\b|\bexclusively\b|\bmerely\b|\bunique|\bsingle\b", "restriction"),
     (r"除非|除了", r"\bunless\b|\bexcept\b|\bother than\b|\bapart from\b|\bexcluding\b|\bbesides\b", "exception"),
@@ -1405,6 +1412,10 @@ ZH_NEGATION_CUES = (
     (r"(?<!不)小于|(?<!不)少于|(?<!不)低于|不足", r"\bless than\b|\bfewer than\b|\blower than\b|\bsmaller than\b|\bbelow\b|\bunder\b|<", "less than"),
     (r"(?<!不)大于|(?<!不)多于|(?<!不)高于|(?<!不)超过", r"\bmore than\b|\bgreater than\b|\bhigher than\b|\blarger than\b|\bexceed|\babove\b|\bover\b|>", "more than"),
     (r"分别|依次", r"\brespectively\b|\bsequentially\b|\bseparately\b|\bin turn\b", "respectively"),
+    (r"前者", r"\bformer\b|\bfirst\b|\bprevious\b", "former_referent"),
+    (r"后者", r"\blatter\b|\bsecond\b", "latter_referent"),
+    (r"而不是|而非", r"\brather than\b|\binstead of\b|\bas opposed to\b|\bnot\b", "contrast_choice"),
+    (r"相比之下|反之|另一方面", r"\bin contrast\b|\bby contrast\b|\bconversely\b|\bon the other hand\b|\bwhereas\b|\bwhile\b", "contrast"),
 )
 
 

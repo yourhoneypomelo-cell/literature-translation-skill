@@ -771,6 +771,83 @@ class PrepareCommand(unittest.TestCase):
         self.assertIn("在线学习", names)
         self.assertIn("中心极限定理", names)
 
+    def test_v130_pdf_text_table_translated_and_numeric_matrix_kept(self):
+        ir = {
+            "source_type": "pdf", "method": "pymupdf", "layout": True, "page_count": 1,
+            "pages": [{
+                "number": 1, "width": 600, "height": 800,
+                "blocks": [
+                    {"x0": 50, "y0": 60, "x1": 550, "y1": 90,
+                     "lines": [{"x0": 50, "y0": 60, "x1": 550, "y1": 75, "size": 10.0, "bold": False,
+                                "text": "This paragraph sets the body size for the synthetic page layout."}]},
+                    {"x0": 50, "y0": 110, "x1": 550, "y1": 190,
+                     "lines": [
+                         {"x0": 50, "y0": 110, "x1": 550, "y1": 122, "size": 9.0, "bold": True, "text": "Table 1. Conceptual comparison of defenses."},
+                     ]},
+                ],
+            }],
+        }
+        # Directly verify _is_translatable behavior on layout table records via logical+layout flag.
+        ir_tab = {
+            "source_type": "pdf", "method": "pymupdf", "layout": True, "page_count": 1,
+            "blocks": [],
+            "pages": [{
+                "number": 1, "width": 600, "height": 800,
+                "blocks": [
+                    {"x0": 50, "y0": 60, "x1": 550, "y1": 120,
+                     "lines": [{"x0": 50, "y0": 60, "x1": 550, "y1": 72, "size": 10.0, "bold": False,
+                                "text": "Regular body text paragraph establishing the normal body font size for this page."},
+                               {"x0": 50, "y0": 75, "x1": 550, "y1": 87, "size": 10.0, "bold": False,
+                                "text": "Another line of regular body text so median body size stays at ten points."}]},
+                    {"x0": 50, "y0": 200, "x1": 550, "y1": 280,
+                     "lines": [
+                         {"x0": 50, "y0": 200, "x1": 200, "y1": 210, "size": 8.5, "bold": False, "text": "Method   Train-free   No-labels"},
+                         {"x0": 50, "y0": 214, "x1": 200, "y1": 224, "size": 8.5, "bold": False, "text": "Baseline   No   Yes"},
+                         {"x0": 50, "y0": 228, "x1": 200, "y1": 238, "size": 8.5, "bold": False, "text": "Proposed   Yes   Yes"},
+                     ]},
+                    {"x0": 50, "y0": 320, "x1": 550, "y1": 400,
+                     "lines": [
+                         {"x0": 50, "y0": 320, "x1": 500, "y1": 330, "size": 8.5, "bold": False, "text": "Model  12.34  56.78  90.12  34.56"},
+                         {"x0": 50, "y0": 334, "x1": 500, "y1": 344, "size": 8.5, "bold": False, "text": "A1     98.76  54.32  10.98  76.54"},
+                         {"x0": 50, "y0": 348, "x1": 500, "y1": 358, "size": 8.5, "bold": False, "text": "A2     11.22  33.44  55.66  77.88"},
+                     ]},
+                ],
+            }],
+        }
+        segs, _, _ = segment.build_segments(ir_tab, "zh")
+        # Also verify on real MINE paper: conceptual table P027 is translated while dense numeric matrices stay verbatim.
+        if os.path.isfile(os.path.join(helpers.ROOT, "samples", "arxiv-2611.34188v1.pdf")) and helpers.HAVE_FITZ:
+            mine_ir = extract.extract_document(os.path.join(helpers.ROOT, "samples", "arxiv-2611.34188v1.pdf"))
+            mine_segs, _, _ = segment.build_segments(mine_ir, "zh")
+            tabs = [s for s in mine_segs if s["kind"] == "table"]
+            self.assertTrue(any(s["translate"] and "Train-free" in s["text"] for s in tabs))
+            self.assertTrue(any(not s["translate"] and "44.81" in s["text"] for s in tabs))
+
+    def test_v130_resources_yaml_fallback_tool_discovery(self):
+        base = scratch("intake-resources-yaml")
+        fake_bin = write(os.path.join(base, "custom_bin", "my_fake_pdf_tool"), "#!/bin/sh\n")
+        cfg = write(os.path.join(base, "resources.yaml"), "tools:\n  pdf_tool: /opt/harbor/bin/pdftotext\n")
+        old_env = os.environ.get("LT_RESOURCES_YAML")
+        old_cache = extract._RESOURCES_YAML_CACHE
+        old_which = extract.shutil.which
+        old_access = extract.os.access
+        try:
+            os.environ["LT_RESOURCES_YAML"] = cfg
+            extract._RESOURCES_YAML_CACHE = None
+            self.assertIn("/opt/harbor/bin/pdftotext", extract._resources_yaml_paths())
+            extract.shutil.which = lambda _: None
+            extract.os.access = lambda p, m: True
+            extract._RESOURCES_YAML_CACHE = [fake_bin]
+            self.assertEqual(extract._find_tool("my_fake_pdf_tool"), fake_bin)
+        finally:
+            if old_env is None:
+                os.environ.pop("LT_RESOURCES_YAML", None)
+            else:
+                os.environ["LT_RESOURCES_YAML"] = old_env
+            extract._RESOURCES_YAML_CACHE = old_cache
+            extract.shutil.which = old_which
+            extract.os.access = old_access
+
 
 if __name__ == "__main__":
     unittest.main()

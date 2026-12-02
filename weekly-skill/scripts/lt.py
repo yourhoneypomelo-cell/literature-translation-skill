@@ -302,6 +302,9 @@ def extraction_notes(state, segments):
                             "text": "参考文献列表 %d 条按学术惯例保留原文，未翻译。" % by_kind["reference"]})
     for note in state.get("notes", []):
         limits.append({"text": note, "blocking": False})
+    for conflict in state.get("label_conflicts", []):
+        limits.append({"text": conflict, "blocking": False})
+        uncertainty.append({"id": None, "type": "material_conflict", "text": conflict})
     return limits, uncertainty
 
 
@@ -518,7 +521,9 @@ def write_glossary_template(state, candidates, case_entries, overwrite):
         else:
             extra = " | note: 缩写 %s" % candidate["acronym"] if candidate.get("acronym") else ""
             lines.append("%s => %s" % (candidate["term"], extra))
-    st.write_text(path, "\n".join(lines) + "\n")
+    content = "\n".join(lines) + "\n"
+    st.write_text(path, content)
+    state["glossary_template_hash"] = hashlib.sha256(content.encode("utf-8")).hexdigest()
     return True
 
 
@@ -604,6 +609,8 @@ def cmd_prepare(args):
         state["target_lang"] = args.target or "zh"
         state["target_reason"] = "命令行参数 --target" if args.target else "默认（未读到原文）"
         state["no_text_reason"] = problem
+    state["source_lang"] = state.get("source_lang")
+    state["label_conflicts"] = caselib.detect_label_conflicts(case, state.get("source_lang"))
     state["source"] = source_info
     for item in segments:
         item["protected"] = invariants.summary(invariants.extract(item["text"]), 14) if item.get("translate") else []
@@ -676,6 +683,13 @@ def cmd_prepare(args):
     if others:
         out("  其他候选材料：%s（如应翻译的是其中之一，用 prepare --source 指定）" % "；".join(
             "%s(%s)" % (f["name"], f["type"]) for f in others[:6]))
+    drafts = materials.get("drafts") or []
+    if drafts:
+        out("  疑似已有译稿：%s（若任务要求核验/修改已有译稿，请定术语后运行 %s）" % (
+            "；".join("%s(%s)" % (f["name"], f["type"]) for f in drafts[:4]),
+            st.script_command("import --file " + drafts[0]["path"])))
+    for conflict in state.get("label_conflicts", []):
+        out("  ! " + conflict)
     for warning in source_info.get("warnings", [])[:4]:
         out("  ! " + warning)
     for note in state.get("notes", []):
@@ -685,8 +699,21 @@ def cmd_prepare(args):
     if source_info.get("ocr_pending"):
         out("  ! OCR 未完成（剩余页 %s）：再次运行 prepare 继续识别。" % source_info["ocr_pending"])
     by_kind = stats.get("by_kind", {})
-    kinds = "、".join("%s %d%s" % (assemble.KIND_LABEL.get(k, k), v, "" if k in segment.TRANSLATABLE_KINDS else "[保留原文]")
-                     for k, v in sorted(by_kind.items(), key=lambda kv: -kv[1]))
+    tr_by_kind = {}
+    for item in segments:
+        if item.get("translate"):
+            tr_by_kind[item["kind"]] = tr_by_kind.get(item["kind"], 0) + 1
+
+    def _kind_desc(k, v):
+        label_k = assemble.KIND_LABEL.get(k, k)
+        tr_n = tr_by_kind.get(k, 0)
+        if tr_n == v:
+            return "%s %d" % (label_k, v)
+        if tr_n == 0:
+            return "%s %d[保留原文]" % (label_k, v)
+        return "%s %d（可译 %d、保留原文 %d）" % (label_k, v, tr_n, v - tr_n)
+
+    kinds = "、".join(_kind_desc(k, v) for k, v in sorted(by_kind.items(), key=lambda kv: -kv[1]))
     out("分段：共 %d 段（%s）；剔除页眉页脚等 %d 处。完整分段见 %s" % (
         len(segments), kinds, len(dropped), st.show(os.path.join(work_dir, "source.md"))))
     outline = [s for s in segments if s["kind"] in ("title", "heading")]
@@ -709,6 +736,10 @@ def cmd_prepare(args):
     if hints:
         out("  任务中与范围有关的字眼：" + "、".join("“%s”" % h["match"][:30] for h in hints[:8]) +
             "（以 task.md 原文为准，由你决定是否限定范围）")
+    page_hint = caselib.explicit_page_spec(task_text, case)
+    if page_hint:
+        out("  ★ 检测到显式页码范围（%s）：如任务仅要求译此页段，请先运行 %s（自动按该范围筛选术语）" % (
+            page_hint, st.script_command("scope --pages " + page_hint)))
     out("术语：案例术语表 %d 条；候选 %d 条已写入 %s（其中种子表给出建议译名 %d 条）。" % (
         len(case_entries), len(candidates), st.show(glossary_path(state)),
         sum(1 for c in candidates if c.get("suggest"))))
@@ -882,12 +913,36 @@ def cmd_scope(args):
         state["batch_chars"] = args.batch_chars
     assemble.write_json(os.path.join(state["work_dir"], "segments.json"), data)
     batches = plan_batches(state, segments)
+    scope_refreshed_terms = None
+    gpath = glossary_path(state)
+    if not state.get("glossary_locked") and os.path.isfile(gpath):
+        try:
+            with open(gpath, "rb") as handle:
+                cur_hash = hashlib.sha256(handle.read()).hexdigest()
+        except OSError:
+            cur_hash = None
+        if cur_hash and cur_hash == state.get("glossary_template_hash"):
+            active_segs = in_scope(state, segments)
+            if active_segs:
+                seed = terms.load_seed(RESOURCE_DIR)
+                case_entries = state.get("case_glossary") or []
+                candidates = terms.mine_candidates(active_segs, case_entries, seed, 35,
+                                                   target_lang=state.get("target_lang", "zh"))
+                rows = ["term\tcount\twhere\tfirst\tsuggest\torigin"]
+                for c in candidates:
+                    rows.append("\t".join([c["term"], str(c["count"]), ",".join(c["where"]), c.get("first") or "",
+                                           c.get("suggest") or "", c["origin"]]))
+                st.write_text(os.path.join(state["work_dir"], "term_candidates.tsv"), "\n".join(rows) + "\n")
+                write_glossary_template(state, candidates, case_entries, overwrite=True)
+                scope_refreshed_terms = len(candidates)
     st.record(state, "scope", "翻译范围设为：" + state["scope"]["text"])
     st.save_state(state)
     refresh(state, data)
     st.save_state(state)
     scope = in_scope(state, segments)
     out("翻译范围已设为：%s" % state["scope"]["text"])
+    if scope_refreshed_terms is not None:
+        out("已按新范围重新筛选术语候选 %d 条并更新 %s。" % (scope_refreshed_terms, st.show(gpath)))
     out("共 %d 段、约 %d 字符，分 %d 批。%s" % (len(scope), sum(len(s["text"]) for s in scope), len(batches),
                                           time_advice(state)))
     if scope:

@@ -44,6 +44,63 @@ JSON_EXT = {".json"}
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
 DOC_EXT = PDF_EXT | TEXT_EXT | MD_EXT | TEX_EXT | HTML_EXT | XML_EXT | DOCX_EXT | IMAGE_EXT
 
+_RESOURCES_YAML_CACHE = None
+_PATH_TOKEN_RE = re.compile(r"(?:^|[\s:\"'=])(/(?:[A-Za-z0-9._+\-]+/)+[A-Za-z0-9._+\-]+)")
+
+
+def _resources_yaml_paths():
+    """Read declared tool/bin paths from environment/resources.yaml when present in the container."""
+    global _RESOURCES_YAML_CACHE
+    if _RESOURCES_YAML_CACHE is not None:
+        return _RESOURCES_YAML_CACHE
+    candidates = [
+        os.environ.get("LT_RESOURCES_YAML", ""),
+        os.path.join(os.getcwd(), "environment", "resources.yaml"),
+        "/app/environment/resources.yaml",
+        "/input/environment/resources.yaml",
+        "/environment/resources.yaml",
+    ]
+    found = []
+    seen = set()
+    for cfg in candidates:
+        if not cfg or not os.path.isfile(cfg):
+            continue
+        try:
+            with open(cfg, encoding="utf-8", errors="replace") as handle:
+                text = handle.read(65536)
+        except OSError:
+            continue
+        for raw in _PATH_TOKEN_RE.findall(text):
+            cleaned = raw.rstrip(",;)]}\"'")
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                found.append(cleaned)
+    _RESOURCES_YAML_CACHE = found
+    return found
+
+
+def _find_tool(name):
+    """Locate an external CLI tool on PATH first, then via environment/resources.yaml paths."""
+    if shutil.which(name):
+        return name
+    for declared in _resources_yaml_paths():
+        base = os.path.basename(declared)
+        if base == name or (os.name == "nt" and base.lower() in (name.lower(), name.lower() + ".exe")):
+            if os.path.isfile(declared) and os.access(declared, os.X_OK):
+                return declared
+        if os.path.isdir(declared):
+            for suffix in ("", ".exe") if os.name == "nt" else ("",):
+                candidate = os.path.join(declared, name + suffix)
+                if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                    return candidate
+        parent = os.path.dirname(declared)
+        if parent and os.path.isdir(parent):
+            for suffix in ("", ".exe") if os.name == "nt" else ("",):
+                candidate = os.path.join(parent, name + suffix)
+                if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                    return candidate
+    return None
+
 MATH_FONT_RE = re.compile(
     r"cmmi|cmsy|cmex|msbm|msam|symbol|mtsy|mtex|mtmi|rmtmi|mathematicalpi|cambria\s*math|stix.*math|"
     r"lmmath|math|rsfs|eufm|wasy|stmary|txsy|pxsy|esint|euex", re.I)
@@ -334,9 +391,10 @@ def _merge_same_row_blocks(blocks, width):
 
 
 def _pdf_pdftotext_bbox(path, pages, deadline):
-    if not shutil.which("pdftotext"):
+    tool = _find_tool("pdftotext")
+    if not tool:
         raise ExtractError("pdftotext is not installed")
-    data = _run(["pdftotext", "-bbox-layout", "-enc", "UTF-8", path, "-"], _timeout(deadline))
+    data = _run([tool, "-bbox-layout", "-enc", "UTF-8", path, "-"], _timeout(deadline))
     text = data.decode("utf-8", "replace")
     text = re.sub(r"<!DOCTYPE[^>]*>", "", text)
     text = re.sub(r'\sxmlns="[^"]+"', "", text, count=1)
@@ -509,9 +567,10 @@ def _pdf_pypdf(path, pages, deadline):
 
 
 def _pdf_pdftotext_plain(path, pages, deadline):
-    if not shutil.which("pdftotext"):
+    tool = _find_tool("pdftotext")
+    if not tool:
         raise ExtractError("pdftotext is not installed")
-    data = _run(["pdftotext", "-enc", "UTF-8", path, "-"], _timeout(deadline))
+    data = _run([tool, "-enc", "UTF-8", path, "-"], _timeout(deadline))
     parts = data.decode("utf-8", "replace").split("\f")
     if parts and not parts[-1].strip():
         parts = parts[:-1]
@@ -520,9 +579,10 @@ def _pdf_pdftotext_plain(path, pages, deadline):
 
 
 def _pdf_mutool(path, pages, deadline):
-    if not shutil.which("mutool"):
+    tool = _find_tool("mutool")
+    if not tool:
         raise ExtractError("mutool is not installed")
-    data = _run(["mutool", "draw", "-F", "txt", "-o", "-", path], _timeout(deadline))
+    data = _run([tool, "draw", "-F", "txt", "-o", "-", path], _timeout(deadline))
     parts = data.decode("utf-8", "replace").split("\f")
     texts = [(i + 1, part) for i, part in enumerate(parts) if part.strip() and (not pages or (i + 1) in pages)]
     return _plain_ir("mutool", texts, len(parts))
@@ -649,12 +709,12 @@ def ocr_available():
         import fitz  # noqa: F401
         renderer = "pymupdf"
     except Exception:  # noqa: BLE001
-        if shutil.which("pdftoppm"):
+        if _find_tool("pdftoppm"):
             renderer = "pdftoppm"
-        elif shutil.which("mutool"):
+        elif _find_tool("mutool"):
             renderer = "mutool"
     engine = None
-    if shutil.which("tesseract"):
+    if _find_tool("tesseract"):
         engine = "tesseract"
     else:
         try:
@@ -668,8 +728,9 @@ def ocr_available():
 
 
 def _tesseract_langs():
+    tool = _find_tool("tesseract") or "tesseract"
     try:
-        out = subprocess.run(["tesseract", "--list-langs"], capture_output=True, timeout=10)
+        out = subprocess.run([tool, "--list-langs"], capture_output=True, timeout=10)
     except Exception:  # noqa: BLE001
         return []
     text = (out.stdout + out.stderr).decode("utf-8", "replace")
@@ -692,7 +753,8 @@ def _ocr_image(image_path, lang, work_dir=None):
         shutil.copyfile(image_path, copied)
         folder, name = os.path.split(copied)
     try:
-        out = subprocess.run(["tesseract", name, "stdout", "-l", lang, "--psm", "3"],
+        tool = _find_tool("tesseract") or "tesseract"
+        out = subprocess.run([tool, name, "stdout", "-l", lang, "--psm", "3"],
                              capture_output=True, timeout=55, cwd=folder)
         if out.returncode == 0:
             return out.stdout.decode("utf-8", "replace")
@@ -752,10 +814,12 @@ def ocr_document(path, pages, deadline, cache_dir, kind="pdf"):
                 todo.append((number, None))
         except Exception:  # noqa: BLE001
             doc = None
-            if not shutil.which("pdftoppm"):
+            pdftoppm_tool = _find_tool("pdftoppm")
+            if not pdftoppm_tool:
                 raise ExtractError("no renderer for OCR: PyMuPDF and pdftoppm are both missing")
-            info = subprocess.run(["pdfinfo", path], capture_output=True, timeout=20) \
-                if shutil.which("pdfinfo") else None
+            pdfinfo_tool = _find_tool("pdfinfo")
+            info = subprocess.run([pdfinfo_tool, path], capture_output=True, timeout=20) \
+                if pdfinfo_tool else None
             match = re.search(rb"Pages:\s+(\d+)", info.stdout) if info else None
             page_count = int(match.group(1)) if match else 1
             todo = [(n, None) for n in range(1, page_count + 1) if not pages or n in pages]
@@ -776,7 +840,7 @@ def ocr_document(path, pages, deadline, cache_dir, kind="pdf"):
                     pix.save(image_path)
                 else:
                     prefix = os.path.join(cache_dir, "ocr_page_%04d" % number)
-                    _run(["pdftoppm", "-r", "200", "-png", "-f", str(number), "-l", str(number),
+                    _run([_find_tool("pdftoppm") or "pdftoppm", "-r", "200", "-png", "-f", str(number), "-l", str(number),
                           "-singlefile", path, prefix], _timeout(deadline, 40))
                     image_path = prefix + ".png"
             done[str(number)] = _ocr_image(image_path, lang, cache_dir)
@@ -2642,8 +2706,16 @@ def build_segments(ir, target_lang=None):
                 "front_matter": "作者、单位或联系方式，保留原文",
             }[kind]
         elif kind == "table" and ir.get("layout"):
-            segment["translate"] = False
-            segment["why_not"] = "由版面抽取得到的表体，行列结构不可靠，原样保留"
+            compact = re.sub(r"\s+", "", text)
+            digits = sum(1 for ch in compact if ch.isdigit())
+            prose_words = len(re.findall(r"[A-Za-z]{2,}", text)) + len(re.findall(r"[\u4e00-\u9fff]{2,}", text))
+            if len(text) <= 1200 and len(compact) >= 8 and digits < 0.22 * len(compact) and \
+                    prose_words >= 4 and not _undecoded_glyphs(text):
+                segment["translate"] = True
+                segment["flags"].append("table_header_text")
+            else:
+                segment["translate"] = False
+                segment["why_not"] = "含密集数值的版面数据表，表体原样保留（表头与说明见题注，或用 scope --add-kinds table 纳入）"
         elif target_lang and lang == target_lang and kind != "heading" and len(text) >= 20:
             segment["translate"] = False
             segment["why_not"] = "原文已是目标语言，无需翻译"

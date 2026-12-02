@@ -25,6 +25,9 @@ GLOSSARY_NAME_RE = re.compile(r"glossar|terminolog|termbase|term[_\- ]?(list|tab
 GLOSSARY_KEY_RE = re.compile(r"^(glossary|terminology|terms?|term[_\- ]?(list|table|base)|术语表?|词表)$", re.I)
 SKIP_NAME_RE = re.compile(r"^(case\.json|task\.md|readme(\..*)?|resources\.ya?ml|license.*|result\.json)$", re.I)
 SOURCE_KEY_RE = re.compile(r"paper|source|material|document|article|pdf|text|content|manuscript|原文|文献|材料|论文", re.I)
+DRAFT_NAME_RE = re.compile(
+    r"(?:^|[_\-/ ])(draft|translat(?:ed|ion)|zh[_\- ]?draft|cn[_\- ]?draft|existing[_\- ]?translat|"
+    r"target[_\- ]?draft|译文|译稿|初译)(?:[_\-. ]|$)", re.I)
 ID_KEYS = ("case_id", "caseId", "id", "case", "case_name", "name")
 TARGET_HINTS = (
     ("zh", r"译为中文|译成中文|翻译成中文|翻译为中文|中文翻译|英译中|译为简体|into\s+(simplified\s+)?chinese|"
@@ -397,6 +400,16 @@ def discover_materials(input_dir, case, case_path=None, task_path=None, limit=40
                 inline.append({"json_path": json_path, "chars": len(stripped), "text": stripped,
                                "role": "document" if SOURCE_KEY_RE.search(key) else "text"})
     documents = [f for f in files if f["role"] == "document" and f["type"] != "json"]
+    drafts = []
+    if len(documents) >= 2:
+        non_drafts = [f for f in documents if not DRAFT_NAME_RE.search(f["name"]) or
+                      (f["referenced_by"] and SOURCE_KEY_RE.search(f["referenced_by"].rsplit(".", 1)[-1]))]
+        if non_drafts:
+            for item in documents:
+                if item not in non_drafts:
+                    item["role"] = "draft"
+                    drafts.append(item)
+            documents = non_drafts
     json_docs = [f for f in files if f["role"] == "document" and f["type"] == "json"]
     primary = None
     referenced = [f for f in documents if f["referenced_by"]]
@@ -415,7 +428,7 @@ def discover_materials(input_dir, case, case_path=None, task_path=None, limit=40
     elif json_docs:
         primary = max(json_docs, key=lambda f: f["bytes"])
     return {"files": files, "inline": inline, "glossaries": [f for f in files if f["role"] == "glossary"],
-            "glossary_values": glossary_values, "primary": primary}
+            "drafts": drafts, "glossary_values": glossary_values, "primary": primary}
 
 
 def case_glossary_entries(materials):
@@ -502,6 +515,50 @@ def scope_hints(task_text, case):
                 if text and len(text) <= 200:
                     hints.append({"kind": "case field", "match": str(key), "context": text})
     return hints[:12]
+
+
+def detect_label_conflicts(case, detected_source_lang):
+    """Report direct contradictions between case.json language metadata and actual extracted source text."""
+    conflicts = []
+    if not isinstance(case, dict) or detected_source_lang not in ("zh", "en"):
+        return conflicts
+    for key in ("source_language", "source_lang", "src_lang", "language", "原文语言", "源语言"):
+        value = case.get(key)
+        if not isinstance(value, str) or not value.strip():
+            continue
+        low = value.strip().lower()
+        declared = None
+        if re.search(r"\bzh\b|chinese|中文|汉语|简体", low):
+            declared = "zh"
+        elif re.search(r"\ben\b|english|英文|英语", low):
+            declared = "en"
+        if declared and declared != detected_source_lang:
+            conflicts.append("材料冲突：case.json 中 %s 标为 %r，但原文实际检测语种为 %s（以实际文件内容为准）"
+                             % (key, value.strip(), detected_source_lang))
+    return conflicts
+
+
+def explicit_page_spec(task_text, case):
+    """Extract a concise page-range hint like '2-4' when case.json or task.md names one clearly."""
+    if isinstance(case, dict):
+        for key in ("pages", "page_range", "page_span", "target_pages", "页码", "页码范围"):
+            value = case.get(key)
+            if isinstance(value, int) and value > 0:
+                return str(value)
+            if isinstance(value, str) and re.match(r"^\s*\d+(?:\s*[-–—~]\s*\d+)?(?:\s*,\s*\d+(?:\s*[-–—~]\s*\d+)?)*\s*$", value):
+                return re.sub(r"[\s–—~]+", lambda m: "-" if any(c in m.group(0) for c in "–—~") else "", value.strip())
+            if isinstance(value, list) and value and all(isinstance(x, int) and x > 0 for x in value):
+                if len(value) == 2 and value[0] <= value[1]:
+                    return "%d-%d" % (value[0], value[1])
+                return ",".join(str(x) for x in value)
+    blob = task_text or ""
+    for pat in (r"第\s*(\d+)\s*[-\u2013\u2014~至到]\s*(\d+)\s*页",
+                r"\bpages?\s*(\d+)\s*(?:[-\u2013\u2014~]|to)\s*(\d+)\b",
+                r"\bpp?\.\s*(\d+)\s*[-\u2013\u2014]\s*(\d+)\b"):
+        m = re.search(pat, blob, re.I)
+        if m:
+            return "%s-%s" % (m.group(1), m.group(2))
+    return None
 
 
 # ===========================================================================
@@ -729,8 +786,9 @@ def build_pairs(segments, translations, results, notes, scope, target_lang):
                 basis["source_joined"] = ["原文此段跨第 %s 页至第 %s 页，已接续为一段" % (j["from_page"], j["to_page"])
                                           if j["from_page"] != j["to_page"] else
                                           "原文此段跨栏，已接续为一段" for j in segment["joins"]]
-            if basis:
-                pair["basis"] = basis
+            if not basis:
+                basis["anchor"] = pair["location"] or sid
+            pair["basis"] = basis
             if result.get("alignment"):
                 alignment = result["alignment"]
                 pair["sentences"] = {
@@ -1010,6 +1068,8 @@ def _basis_text(pair):
         parts.append("译注：" + "；".join(basis["translator_notes"]))
     if basis.get("source_joined"):
         parts.append("；".join(basis["source_joined"]))
+    if basis.get("anchor"):
+        parts.append(basis["anchor"])
     if pair.get("reason"):
         parts.append(pair["reason"])
     return "。".join(parts)
@@ -1038,7 +1098,7 @@ ITEM_KEYS = {
     "evidence": (
         (_ID_KEY, "id"), (r"page|页", "page"), (r"file|doc|material|文件|材料", "file"),
         (r"locat|anchor|position|定位|位置|出处|section|章节", "location"),
-        (r"quote|excerpt|snippet|text|原文|source", "excerpt"),
+        (r"quote|excerpt|snippet|verbatim|citation_text|source_quote|原句|原文摘录|摘录|引文|text|原文|source", "excerpt"),
         (r"kind|type|类型", "kind"), (r"state|status|状态", "state"),
     ),
     "uncertainty": (
@@ -1388,6 +1448,31 @@ def build_result(context):
     extra = {key: value for key, value in given.items() if key.split(".", 1)[0] not in RESERVED_FIELDS}
     ignored = sorted(key for key in given if key not in extra)
     values, contract_report = fill_contract(context["contract_fields"], canon, extra)
+    unfilled_required = []
+    for field, entry in zip(context["contract_fields"], contract_report):
+        if entry["filled_by"] == "nobody" and field.get("required", True) is not False:
+            unfilled_required.append(entry["field"])
+        for miss in entry.get("missing", []):
+            unfilled_required.append(miss)
+    if unfilled_required and status["state"] == "success":
+        status["state"] = "partial"
+        status["label"] = STATE_LABEL["partial"]
+        listed = "、".join(unfilled_required[:6]) + (" 等" if len(unfilled_required) > 6 else "")
+        status["reason"] = "范围内 %d 段均已翻译，但输出契约仍有 %d 个必填字段未填（%s）" % (
+            metrics.get("segments_in_scope") or 0, len(unfilled_required), listed)
+        status["limits"].append("输出契约未填字段：" + "、".join(unfilled_required))
+        if not status["handover"]:
+            status["handover"] = "在 /app/work/extra_fields.json 中补齐必填契约字段（%s）后重新运行 finalize。" % listed
+        uncertainty.append({"id": None, "type": "unfilled_contract",
+                            "text": "输出契约中以下必填字段尚未填写：" + "、".join(unfilled_required)})
+        canon["status"] = status
+        canon["status_reason"] = status["reason"] + ("；限制：" + "；".join(status["limits"]) if status["limits"] else "")
+        canon["limits"] = status["limits"]
+        canon["uncertainty"] = uncertainty
+        canon["uncertainty_text"] = "\n".join("%s: %s" % (u.get("id") or "-", u["text"]) for u in uncertainty)
+        canon["verification_text"] = canon["verification_summary"] = canon["notes"] = summary_text(status, metrics)
+        canon["main_result"]["verification_summary"] = canon["verification_summary"]
+        values, contract_report = fill_contract(context["contract_fields"], canon, extra)
     result = {"case_id": context["case_id"]}
     for name, value in values:
         if name != "case_id":

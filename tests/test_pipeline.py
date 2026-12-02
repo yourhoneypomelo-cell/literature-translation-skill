@@ -534,10 +534,10 @@ class BudgetAndRecovery(unittest.TestCase):
         metrics = result["verification"]["metrics"]
         done = len(self.batches[0]["ids"])
         self.assertGreaterEqual(len(self.batches), 5)
-        self.assertEqual((metrics["segments_in_scope"], metrics["segments_translated"]), (151, done))
+        self.assertEqual((metrics["segments_in_scope"], metrics["segments_translated"]), (152, done))
         self.assertEqual(result["status"], "partial")
         detail = result["status_detail"]
-        self.assertIn("151 段中已译 %d 段" % done, detail["reason"])
+        self.assertIn("152 段中已译 %d 段" % done, detail["reason"])
         self.assertIn(self.batches[1]["ids"][0], detail["handover"])
         self.assertIn("lt.py\" next", detail["handover"])
         self.assertIn("lt.py\" finalize", detail["handover"])
@@ -548,7 +548,7 @@ class BudgetAndRecovery(unittest.TestCase):
     def test_running_prepare_again_keeps_what_was_translated(self):
         self.assertEqual(self.again["code"], 0, self.again["text"])
         done = len(self.batches[0]["ids"])
-        self.assertIn("151 段中已译 %d 段" % done, self.kept["text"])
+        self.assertIn("152 段中已译 %d 段" % done, self.kept["text"])
         self.assertIn("未完成批次：2", self.kept["text"])
         self.assertEqual(self.kept["result"]["verification"]["metrics"]["segments_translated"], done)
         state = self.run_.work("state.json")

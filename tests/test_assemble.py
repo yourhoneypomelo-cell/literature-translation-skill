@@ -397,6 +397,8 @@ class NotesOnly(unittest.TestCase):
         step("check")
         write(os.path.join(cls.work_dir, "tr", "fix_01.txt"), "@@ack %s: 该提示是误报，原译无误\n" % cls.acked)
         write(os.path.join(cls.work_dir, "tr", "notes.txt"), "@@uncertain %s: 此处有两种读法，按上下文取其一\n" % cls.noted)
+        write(os.path.join(cls.work_dir, "extra_fields.json"),
+              json.dumps({"answer_summary": "氧化石墨烯膜具有高水通量与高截留率。"}, ensure_ascii=False))
         cls.finalize = step("finalize")
         cls.result = read_json(os.path.join(cls.output_dir, "result.json"))
 
@@ -709,6 +711,8 @@ class WarningsInCheck(unittest.TestCase):
         # The polarity is reversed and the condition is lost. No number or term changes, so no error is raised.
         translations[cls.bad_id] = good.replace("不稳定，除非经过交联", "稳定，并经过交联")
         write(os.path.join(cls.work_dir, "tr", "batch_01.txt"), translation_file(translations))
+        write(os.path.join(cls.work_dir, "extra_fields.json"),
+              json.dumps({"answer_summary": "氧化石墨烯膜具有高水通量与高截留率。"}, ensure_ascii=False))
         cls.first = run_lt(["check"], *dirs)
         cls.first_result = read_json(os.path.join(cls.output_dir, "result.json"))
         write(os.path.join(cls.work_dir, "tr", "fix_01.txt"), translation_file({cls.bad_id: good}))
@@ -928,6 +932,72 @@ class UnrecognisedContract(unittest.TestCase):
         cn2, tn2 = run_lt(["next"], i2, w2, o2)
         self.assertEqual(cn2, 0, tn2)
         self.assertIn("剩余段会自动排入新文件", tn2)
+
+    def test_v130_unfilled_required_contract_downgrades_status_and_extra_fields_recovers(self):
+        i, w, o = make_case("assemble-v130-unfilled")
+        self.assertEqual(run_lt(["prepare"], i, w, o)[0], 0)
+        segs = read_json(os.path.join(w, "segments.json"))["segments"]
+        trs = helpers.translate_sample(segs)
+        write(os.path.join(w, "tr", "batch_01.txt"), translation_file(trs))
+        # Finalize without extra_fields.json (answer_summary is unfilled): MUST stay partial!
+        code, text = run_lt(["finalize"], i, w, o)
+        self.assertEqual(code, 0, text)
+        res = read_json(os.path.join(o, "result.json"))
+        self.assertEqual(res["status"], "partial")
+        self.assertEqual(res["status_detail"]["state"], "partial")
+        self.assertIn("answer_summary", res["status_detail"]["reason"])
+        self.assertTrue(any(u["type"] == "unfilled_contract" for u in res["uncertainty"]))
+        # Every translated paragraph carries a non-empty basis (even plain headings with no terms/numbers).
+        for pair in res["bilingual_alignment"]:
+            if pair["state"] == "translated":
+                self.assertTrue(pair.get("basis"), pair["id"])
+        # Once extra_fields.json supplies answer_summary, finalize recovers to success!
+        write(os.path.join(w, "extra_fields.json"), json.dumps({"answer_summary": "主结论。"}, ensure_ascii=False))
+        code2, text2 = run_lt(["finalize"], i, w, o)
+        self.assertEqual(code2, 0, text2)
+        res2 = read_json(os.path.join(o, "result.json"))
+        self.assertEqual(res2["status"], "success")
+        self.assertFalse(any(u["type"] == "unfilled_contract" for u in res2["uncertainty"]))
+
+    def test_v130_scope_refreshes_unedited_glossary_and_preserves_edited(self):
+        md = ("# Title\n\n## 1. Methods\n\nQuantum tunneling and quantum tunneling drive spin coherence.\n\n"
+              "## 2. Results\n\nSolar flux and solar flux vary with photonic crystal and photonic crystal.\n")
+        i, w, o = make_case("assemble-v130-scope-gloss", markdown=md, glossary="")
+        self.assertEqual(run_lt(["prepare"], i, w, o)[0], 0)
+        with open(os.path.join(w, "glossary.txt"), encoding="utf-8") as handle:
+            g_before = handle.read()
+        self.assertIn("photonic crystal", g_before.lower())
+        code, text = run_lt(["scope", "--sections", "1"], i, w, o)
+        self.assertEqual(code, 0, text)
+        self.assertIn("重新筛选术语候选", text)
+        with open(os.path.join(w, "glossary.txt"), encoding="utf-8") as handle:
+            g_after = handle.read()
+        self.assertIn("quantum tunneling", g_after.lower())
+        self.assertNotIn("photonic crystal", g_after.lower())
+        # Once agent edits glossary.txt, subsequent scope must NOT overwrite it.
+        write(os.path.join(w, "glossary.txt"), "quantum tunneling => 量子隧穿\n")
+        code2, text2 = run_lt(["scope", "--sections", "2"], i, w, o)
+        self.assertEqual(code2, 0, text2)
+        self.assertNotIn("重新筛选术语候选", text2)
+        with open(os.path.join(w, "glossary.txt"), encoding="utf-8") as handle:
+            self.assertIn("量子隧穿", handle.read())
+
+    def test_v130_draft_detection_label_conflict_and_page_hint(self):
+        case = dict(helpers.SAMPLE_CASE)
+        case["source_language"] = "zh"
+        case["page_range"] = [2, 4]
+        case["materials"] = {}
+        i, w, o = make_case("assemble-v130-conflict", case=case)
+        # Add a larger existing draft translation file; prepare must still select paper.md as primary!
+        write(os.path.join(i, "draft_zh.md"), "这是一份很长的已有中文译稿。\n" * 60)
+        code, text = run_lt(["prepare"], i, w, o)
+        self.assertEqual(code, 0, text)
+        self.assertIn("原文：paper.md", text)
+        self.assertIn("疑似已有译稿：draft_zh.md", text)
+        self.assertIn("材料冲突", text)
+        self.assertIn("scope --pages 2-4", text)
+        res = read_json(os.path.join(o, "result.json"))
+        self.assertTrue(any(u["type"] == "material_conflict" for u in res["uncertainty"]))
 
 
 if __name__ == "__main__":

@@ -523,6 +523,20 @@ class TranslationFiles(unittest.TestCase):
         translations, _, _ = st.parse_translation_text("@@ P001 同一行的译文\n@@ P002\n\n@@ P003\n有内容\n")
         self.assertEqual(translations, {"P001": "同一行的译文", "P003": "有内容"})
 
+    def test_v130_referent_and_contrast_cues_both_directions(self):
+        src_en = "The former method runs fast; in contrast, the latter requires pretraining."
+        ok_zh = "前者运行很快；相比之下，后者需要预训练。"
+        bad_zh = "方法运行很快，需要预训练。"
+        self.assertEqual(invariants.negation_findings(src_en, ok_zh, "zh"), [])
+        bad_cues = {f["cue"] for f in invariants.negation_findings(src_en, bad_zh, "zh")}
+        self.assertTrue({"former_referent", "latter_referent", "contrast"}.issubset(bad_cues))
+        src_zh = "前者适用于稀疏图，相比之下，后者更适合稠密图而非树结构。"
+        ok_en = "The former suits sparse graphs; in contrast, the latter fits dense graphs rather than trees."
+        bad_en = "It suits sparse graphs and fits dense graphs and trees."
+        self.assertEqual(invariants.negation_findings(src_zh, ok_en, "en"), [])
+        bad_zh_cues = {f["cue"] for f in invariants.negation_findings(src_zh, bad_en, "en")}
+        self.assertTrue({"former_referent", "latter_referent", "contrast", "contrast_choice"}.issubset(bad_zh_cues))
+
 
 if __name__ == "__main__":
     unittest.main()

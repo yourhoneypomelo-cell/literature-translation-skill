@@ -26,7 +26,7 @@ Agent 只做两件事：**定术语**和**逐段翻译**。其余可以确定性
 | 路径 | 内容 |
 | --- | --- |
 | `weekly-skill/` | 提交给平台的 Skill 本体：`SKILL.md`、`README.md`、5 个扁平脚本（`scripts/lt.py`, `lt_text.py`, `lt_intake.py`, `lt_check.py`, `lt_output.py`）、`references/`、`resources/`、`examples/`、`eval/` |
-| `tests/` | 单元测试和端到端测试（`unittest`，270 项用例） |
+| `tests/` | 单元测试和端到端测试（`unittest`，276 项用例） |
 | `samples/` | 测试用的两篇开放获取论文及出处 |
 | `ops/check_submission.py` | 按平台的提交规则检查 Skill 目录 |
 | `ops/run_trial.py`、`ops/trial_report.py`、`ops/trial_cases/` | 本地跨模型对比试验的工具和案例 |
@@ -71,7 +71,7 @@ python -B ops/check_submission.py
 
 [`weekly-skill/eval/EVALUATION.md`](weekly-skill/eval/EVALUATION.md) 记录了 7 个模型（覆盖高/中/低三档及多家对照模型：`deepseek-v4.1-flash`、`hy4-flash`、`qwen3.8-27b`、`z-ai/glm-5.3-flash`、`gpt-6-luna`、`inclusionai/ling-3.1-flash` 与 `deepseek-flash`）、共 26 轮的本地对比试验，所有运行均在 DeepSeek Harness 下采用统一预算（900 秒、64 次模型请求、单轮 16,384 输出 token）。
 
-- 在 21 段的章节案例（`mine-sections`）上，所有单轮输出不超过 16,384 token 的模型加载 `v1.2.0` 后均达到 **100% 段落覆盖、100% 严格数字与引用保护、96.8% 缩略词保留、100% 术语一致、0 工具报错**；未装 Skill 的基线在各档模型均出现超时、耗尽 64 请求或漏段/缺 `case_id`。
+- 在 21 段的章节案例（`mine-sections`）上，所有单轮输出不超过 16,384 token 的模型加载 `v1.2.0` 后均达到 **100% 段落覆盖、100% 严格数字与引用保护、96.8% 缩略词保留、100% 术语一致、0 工具报错**；升级至 `v1.3.0` 后，高档（`deepseek-v4.1-flash`，190 s / 18 请求）与低档（`qwen3.8-27b`，451 s / 17 请求）均进一步达成 **100% 段落覆盖、100% 严格项、100% 缩略词与标识（31/31）、100% 术语、100% 非空译法依据与 0 错/0 警**；未装 Skill 的基线在各档模型均出现超时、耗尽 64 请求或漏段/缺 `case_id`。
 - 在 18 页全文案例（`roks-full`，158 段，54 个行间公式）上，未装 Skill 的基线在 64 次请求耗尽时无 `result.json`；加载 `v1.2.0` 后，高档模型 43 请求内 100% 完成全部 158 段且严格项与术语均 100%，中/低档模型亦在预算内交付合法 `partial` 结果且已译段内部精度 100%。
 
 这是作者在自己机器上做的试验，不是平台的评测分数。度量方法和局限写在该文件里。

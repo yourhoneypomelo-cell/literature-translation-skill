@@ -233,6 +233,8 @@ Agent 在 `extra_fields.json` 中给出的契约之外的字段也写在顶层�
 | `extraction` | 抽取阶段的限制：OCR、无文字层、公式与表格保留原文、乱码 |
 | `convention` | 按惯例保留原文的内容，如参考文献 |
 | `unresolved_check` | 未解决的核验错误 |
+| `unfilled_contract` | 输出契约中有必填字段尚未由 Agent 在 `extra_fields.json` 补齐（此时 `status` 自动保持 `partial`） |
+| `material_conflict` | `case.json` 中的语种等元数据标签与实际原文内容存在直接冲突 |
 
 | `change_records[].action` | 含义 |
 | --- | --- |

@@ -43,8 +43,8 @@ assemble = caselib = st = lt_output
 
 SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RESOURCE_DIR = os.path.join(SKILL_DIR, "resources")
-DEFAULT_BATCH_CHARS = 6000
-MAX_BATCH_SEGMENTS = 15
+DEFAULT_BATCH_CHARS = 3800
+MAX_BATCH_SEGMENTS = 10
 WARN_LIST_LIMIT = 12               # paragraphs with warnings that `check` shows to the translator
 TITLE_WORDS = ("title", "\u6807\u9898", "\u9898\u76ee", "\u9898\u540d")   # scope --sections "Title;Abstract"
 REPORTS_FOLDER = "reports"         # under the work folder: what a person reads beside result.json
@@ -1275,9 +1275,15 @@ def cmd_check(args):
     if rounds == 1 and not st.over_soft_budget(state):
         top_risk = verify.high_risk_paragraphs(segments, report, 3)
         if top_risk:
-            out("推荐做盲回译/语义精校的高风险段落（最多 3 段）：" +
-                "；".join("%s（%s）" % (item["id"], item["reason"]) for item in top_risk))
-            out("  精校核对项：变量符号原样（如 Pr/heff 不改下标）、approximately/约、more than/不仅限于、respectively 前后数值顺序、N-fold（用“提高至 N 倍/为原来的 N 倍”）。")
+            out("【双通道语义精校台】以下高风险段落（含逻辑/倍比/近似/限定/OCR）请逐句做盲回译精校：")
+            seg_map = {s["id"]: s for s in segments}
+            tr_map = {r["id"]: r.get("translation") or "" for r in report["results"]}
+            for item in top_risk:
+                sid = item["id"]
+                out("  ★ %s（%s）" % (sid, item["reason"]))
+                out("    [原文] %s" % shorten((seg_map.get(sid) or {}).get("text", "").replace("\n", " "), 380))
+                out("    [现译] %s" % shorten(tr_map.get(sid, "").replace("\n", " "), 380))
+            out("  精校五项必查：(1) 变量符号原样（Pr/heff 不改下标）；(2) approximately/about 保留“约”；(3) more than/not only 保留“不仅限于”；(4) respectively 前后数值次序；(5) N-fold 用“提高至 N 倍/为原来的 N 倍”，消除生硬翻译腔与“被”字句。")
     if contract:
         unfilled_chk = [item["field"] for item in contract if item["filled_by"] == "nobody"]
         unfilled_chk += [member for item in contract for member in item.get("missing", [])]

@@ -659,6 +659,59 @@ def _order_document_pages(pages):
                                       page.get("height") or 0.0, doc_two_col=doc_two_col)
 
 
+def _merge_rotated_header_row(col_blocks):
+    """Order rotated table column headers (e.g. 45/90-deg headers sharing a bottom baseline) left-to-right by x0."""
+    if len(col_blocks) < 2:
+        return col_blocks
+    rot_idxs = [
+        i for i, b in enumerate(col_blocks)
+        if len(b.get("lines") or ()) == 1 and b["lines"][0].get("rotated") and len(b["lines"][0]["text"]) <= 45
+    ]
+    if len(rot_idxs) < 2:
+        return col_blocks
+    used = set()
+    merged_groups = []
+    for idx in rot_idxs:
+        if idx in used:
+            continue
+        base_y1 = col_blocks[idx]["y1"]
+        cluster = [j for j in rot_idxs if j not in used and abs(col_blocks[j]["y1"] - base_y1) <= 6.5]
+        if len(cluster) < 2:
+            continue
+        min_rx0 = min(col_blocks[j]["x0"] for j in cluster)
+        # Include a short upright row-stub header (e.g. 'Method') sitting immediately to the left on the same baseline.
+        for j, blk in enumerate(col_blocks):
+            if j in used or j in cluster:
+                continue
+            if len(blk.get("lines") or ()) == 1 and not blk["lines"][0].get("rotated") and \
+                    len(blk["lines"][0]["text"]) <= 28 and abs(blk["y1"] - base_y1) <= 6.5 and \
+                    blk["x1"] <= min_rx0 + 6.0 and min_rx0 - blk["x1"] <= 90.0:
+                cluster.append(j)
+        cluster_blocks = sorted((col_blocks[j] for j in cluster), key=lambda b: b["x0"])
+        header_text = " | ".join(squeeze(b["lines"][0]["text"]) for b in cluster_blocks if b["lines"][0]["text"].strip())
+        first_line = dict(cluster_blocks[0]["lines"][0])
+        first_line.update({
+            "text": header_text,
+            "x0": min(b["x0"] for b in cluster_blocks),
+            "y0": min(b["y0"] for b in cluster_blocks),
+            "x1": max(b["x1"] for b in cluster_blocks),
+            "y1": max(b["y1"] for b in cluster_blocks),
+            "rotated": False,
+        })
+        new_blk = {
+            "page": cluster_blocks[0]["page"],
+            "x0": first_line["x0"], "y0": first_line["y0"],
+            "x1": first_line["x1"], "y1": first_line["y1"],
+            "lines": [first_line],
+        }
+        used.update(cluster)
+        merged_groups.append(new_blk)
+    if not merged_groups:
+        return col_blocks
+    rest = [b for i, b in enumerate(col_blocks) if i not in used]
+    return sorted(rest + merged_groups, key=lambda b: (b["y0"], b["x0"]))
+
+
 def order_blocks(blocks, width, height, doc_two_col=False):
     """Order the text blocks of one page: full-width blocks by height, columns left before right."""
     blocks = [b for b in blocks if b.get("x0") is not None]
@@ -668,13 +721,15 @@ def order_blocks(blocks, width, height, doc_two_col=False):
     upright = [b for b in blocks if not _is_margin_rotated(b, width)]
     two_columns, middle, is_wide = _column_split_info(upright, width, doc_two_col=doc_two_col)
     if not two_columns:
-        return sorted(upright, key=lambda b: (round(b["y0"] / 3.0), b["x0"])) + rotated
+        return _merge_rotated_header_row(sorted(upright, key=lambda b: (round(b["y0"] / 3.0), b["x0"]))) + rotated
     ordered = []
     band = []
 
     def flush():
-        band_left = sorted((b for b in band if (b["x0"] + b["x1"]) / 2.0 < middle), key=lambda b: b["y0"])
-        band_right = sorted((b for b in band if (b["x0"] + b["x1"]) / 2.0 >= middle), key=lambda b: b["y0"])
+        band_left = _merge_rotated_header_row(
+            sorted((b for b in band if (b["x0"] + b["x1"]) / 2.0 < middle), key=lambda b: b["y0"]))
+        band_right = _merge_rotated_header_row(
+            sorted((b for b in band if (b["x0"] + b["x1"]) / 2.0 >= middle), key=lambda b: b["y0"]))
         ordered.extend(band_left)
         ordered.extend(band_right)
         del band[:]
@@ -899,6 +954,19 @@ _MD_LIST_RE = re.compile(r"^\s*([-*+\u2022]|\d{1,3}[.)])\s+")
 _MD_FENCE_RE = re.compile(r"^\s*(```|~~~)")
 _MD_TABLE_RE = re.compile(r"^\s*\|.*\|\s*$")
 _MD_IMAGE_RE = re.compile(r"^\s*!\[[^\]]*\]\([^)]*\)\s*$")
+
+
+def _is_md_pipe_row(line):
+    """True for a bordered (| a | b |) or borderless (a | b | c) Markdown table row."""
+    if _MD_TABLE_RE.match(line):
+        return True
+    if "|" not in line:
+        return False
+    stripped = line.strip()
+    if stripped.startswith(("#", ">", "```", "~~~")):
+        return False
+    cells = [c.strip() for c in stripped.split("|")]
+    return len(cells) >= 2 and sum(1 for c in cells if c) >= 2
 _HARD_HEADING_RE = re.compile(
     r"^(\d{1,2}(\.\d{1,2}){0,3}\.?\s+\S|(abstract|introduction|methods?|results?|discussion|"
     r"conclusions?|references|acknowledge?ments?|keywords?)\s*:?\s*$)", re.I)
@@ -990,10 +1058,12 @@ def logical_from_text(text, markdown=True):
                 blocks.append(_block(stripped, "heading", level))
                 index += 2
                 continue
-            if _MD_TABLE_RE.match(line):
+            if _MD_TABLE_RE.match(line) or (
+                _is_md_pipe_row(line) and index + 1 < len(lines) and _is_md_pipe_row(lines[index + 1])
+            ):
                 flush()
                 rows = []
-                while index < len(lines) and _MD_TABLE_RE.match(lines[index]):
+                while index < len(lines) and _is_md_pipe_row(lines[index]):
                     rows.append(lines[index].strip())
                     index += 1
                 blocks.append(_block("\n".join(rows), "table"))
@@ -2031,7 +2101,11 @@ def _group_layout(lines, leading, line_blocks, pitch=0.0, estimated_size=False):
                 if estimated_size and size_jump and not sentence_done and prev.get("at_left") and line.get("at_left") \
                         and (pitch <= 0 or dy <= 1.32 * pitch):
                     size_jump = False
-                if big_gap:
+                if re.search(r"[\u2713\u2714\u2717\u2718\u00d7]", prev["text"]) and \
+                        re.search(r"[\u2713\u2714\u2717\u2718\u00d7]", line["text"]) and \
+                        abs(prev["x0"] - line["x0"]) <= 12.0:
+                    why = "table_row"
+                elif big_gap:
                     why = "gap"
                 elif size_jump:
                     why = "size"

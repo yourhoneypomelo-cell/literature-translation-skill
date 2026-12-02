@@ -73,7 +73,7 @@ Agent 在 `extra_fields.json` 中给出的契约之外的字段也写在顶层�
 | 含 `verif`、`check`、`qa`、`quality`、`validation`、核验、校验、自检 | 核验结果 |
 | 含 `bilingual`、`align`、`parallel`、对照、双语、段落，或以 `pairs`、`segments`、`paragraphs` 结尾 | 段落对列表 |
 | 含 `translat`、译文、翻译、`target_text` | 全文译文；类型为数组时给段落对列表，为对象时给 `{"paragraphs": 段落对列表}` |
-| 含 `evidence`、`locat`、`anchor`、证据、定位、依据 | 逐段的原文定位：段号、文件、页码、所属小标题、类型、状态 |
+| 含 `evidence`、`locat`、`anchor`、证据、定位、依据 | 逐段的原文定位：段号、文件、页码、所属小标题、类型、状态（若契约条目含摘录/引文字段或说明文字明确要求原文摘录，则附逐字 `excerpt`） |
 | 以 `source(s)` 结尾，或含 `provenance`、来源、出处 | 来源文件与抽取方式 |
 | 含 `change`、`revision`、`history`、`modif`、修改、变更、修订 | 修改记录 |
 | 含 `limit`、`caveat`、`boundar`、`known_issues`、限制、边界、局限 | 限制清单 |

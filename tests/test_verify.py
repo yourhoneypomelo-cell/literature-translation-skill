@@ -537,6 +537,67 @@ class TranslationFiles(unittest.TestCase):
         bad_zh_cues = {f["cue"] for f in invariants.negation_findings(src_zh, bad_en, "en")}
         self.assertTrue({"former_referent", "latter_referent", "contrast", "contrast_choice"}.issubset(bad_zh_cues))
 
+    def test_v140_scale_binding_author_year_swap_and_polarity(self):
+        # C1: bidirectional scale-word magnitude binding (never let bare 150 satisfy 150万 or 1.5 satisfy 1.5 million)
+        s_zh = "该模型包含 150万 个参数。"
+        self.assertEqual(invariants.compare(invariants.extract(s_zh), "The model has 1.5 million parameters.", (), s_zh, ()), [])
+        self.assertEqual(invariants.compare(invariants.extract(s_zh), "The model has 1.5M parameters.", (), s_zh, ()), [])
+        f_zh_drop = invariants.compare(invariants.extract(s_zh), "The model has 150 parameters.", (), s_zh, ())
+        self.assertTrue(any(f["kind"] == "number" and "量级" in f["message"] for f in f_zh_drop), f_zh_drop)
+
+        s_en = "The corpus has 1.5 million tokens."
+        self.assertEqual(invariants.compare(invariants.extract(s_en), "语料库包含 150万 个词元。", (), s_en, ()), [])
+        f_en_drop = invariants.compare(invariants.extract(s_en), "语料库包含 1.5 个词元。", (), s_en, ())
+        self.assertTrue(any(f["kind"] == "number" and "量级" in f["message"] for f in f_en_drop), f_en_drop)
+
+        # C7: zero false alarm on Chinese author-year with letter suffixes ('Chen 等, 2025c / 2025a,b')
+        s_ay = "Attacks evolved rapidly (Chen et al., 2025c; Chen et al., 2025a,b)."
+        t_ay = "攻击迅速演变（Chen 等, 2025c；Chen 等, 2025a,b）。"
+        self.assertEqual(invariants.compare(invariants.extract(s_ay), t_ay, (), s_ay, ()), [])
+
+        # C3: equal-inventory cross-sentence arm swap caught
+        s_sw = "Group A achieved 5 mm depth. Group B achieved 8 mm depth."
+        t_ok = "组 A 达到 5 mm 深度。组 B 达到 8 mm 深度。"
+        t_sw = "组 A 达到 8 mm 深度。组 B 达到 5 mm 深度。"
+        self.assertEqual(invariants.compare(invariants.extract(s_sw), t_ok, (), s_sw, ()), [])
+        f_sw = invariants.compare(invariants.extract(s_sw), t_sw, (), s_sw, ())
+        self.assertTrue(any(f["kind"] == "number_swap" for f in f_sw), f_sw)
+
+        # C4 + C10: table cell negation drop, hedge inflation, and double-negation flip
+        tbl_s = "No extra LLM\nFormal obj.\nTrain-free\nNo labels\nPre-LLM"
+        tbl_ok = "无额外 LLM\n形式化目标\n无需训练\n无需标签\nLLM 前置"
+        tbl_bad = "额外 LLM\n形式化目标\n无需训练\n无需标签\nLLM 前置"
+        tbl_pipe_bad = "项目 | 额外 LLM | 形式化目标 | 无需训练 | 无需标签 | LLM 前置\nMINE | ✓ | ✓ | ✓ | ✓ | ✓"
+        self.assertEqual(invariants.negation_findings(tbl_s, tbl_ok, "zh"), [])
+        self.assertTrue(any(f["cue"] == "negation" for f in invariants.negation_findings(tbl_s, tbl_bad, "zh")))
+        self.assertTrue(any(f["cue"] == "negation" for f in invariants.negation_findings(tbl_s, tbl_pipe_bad, "zh")))
+
+        self.assertTrue(any(f["cue"] == "hedge_inflation" for f in invariants.negation_findings(
+            "These results may suggest a mild correlation.", "这些结果提示并确凿证明了必然存在相关性。", "zh")))
+        self.assertEqual(invariants.negation_findings(
+            "These results prove a direct correlation.", "这些结果证明了直接相关性。", "zh"), [])
+
+        self.assertTrue(any(f["cue"] == "double_negation" for f in invariants.negation_findings(
+            "We cannot rule out confounding bias.", "我们已彻底排除混杂偏倚，不存在该问题。", "zh")))
+        self.assertEqual(invariants.negation_findings(
+            "We cannot rule out confounding bias.", "我们无法排除混杂偏倚。", "zh"), [])
+
+        # C13: single-line pipe-delimited header table still flags dropped 'No extra LLM' negation
+        one_s = "Method | Train-free | No labels | No extra LLM"
+        one_bad = "方法 | 免训练 | 无需标注 | 额外 LLM"
+        one_ok = "方法 | 免训练 | 无需标注 | 无需额外 LLM"
+        self.assertTrue(any(f["cue"] == "negation" for f in invariants.negation_findings(one_s, one_bad, "zh")))
+        self.assertEqual(invariants.negation_findings(one_s, one_ok, "zh"), [])
+
+        # C15: unit tokens ('mm', 'eV') never anchor edges of mined English glossary candidates
+        segs = [
+            {"id": "P001", "kind": "paragraph", "translate": True, "text": "Group A achieved 5 mm penetration depth in porous layers.", "sentences": ["Group A achieved 5 mm penetration depth in porous layers."]},
+            {"id": "P002", "kind": "paragraph", "translate": True, "text": "Group B achieved 8 mm penetration depth in porous layers.", "sentences": ["Group B achieved 8 mm penetration depth in porous layers."]},
+        ]
+        cands = [c["term"].lower() for c in terms.mine_candidates(segs, limit=20, target_lang="zh")]
+        self.assertNotIn("mm penetration depth", cands)
+        self.assertIn("penetration depth", cands)
+
 
 if __name__ == "__main__":
     unittest.main()

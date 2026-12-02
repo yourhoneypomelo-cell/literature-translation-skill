@@ -999,6 +999,63 @@ class UnrecognisedContract(unittest.TestCase):
         res = read_json(os.path.join(o, "result.json"))
         self.assertTrue(any(u["type"] == "material_conflict" for u in res["uncertainty"]))
 
+    def test_v140_note_no_hijack_uncertainty_merge_inline_list_and_quote_hint(self):
+        # C8: custom *_note whose hint mentions 'translated' MUST NOT be hijacked by translation provider
+        self.assertIsNone(assemble.provider_for(
+            "conflict_and_scope_note",
+            "string: summarize metadata mismatch and confirm the physical page range translated"))
+        # C2: inline paragraph array + CJK inline string in case.json
+        case_arr = {
+            "case_id": "v140-inline-arr",
+            "paragraphs": [
+                "Catalytic Membrane Review",
+                "First paragraph studies 12 samples at 300 K under nitrogen.",
+                "Second paragraph measures 95.4% selectivity across 5 cycles.",
+            ],
+        }
+        empty_dir = os.path.join(os.path.dirname(helpers.__file__), "_nonexistent_v140_dir")
+        mat_arr = caselib.discover_materials(empty_dir, case_arr)
+        self.assertTrue(mat_arr["primary"] and mat_arr["primary"]["inline"])
+        for para in case_arr["paragraphs"]:
+            self.assertIn(para, mat_arr["primary"]["text"])
+
+        zh_body = "本研究提出一种基于互信息最大化的免训练间接提示注入防御方法，无需额外大语言模型调用，在多项基准上保持高任务效用。" * 3
+        mat_zh = caselib.discover_materials(empty_dir, {"case_id": "v140-zh", "excerpt": zh_body})
+        self.assertTrue(mat_zh["primary"] and mat_zh["primary"]["inline"])
+
+        # C8 + C9 + C11 end-to-end: conflict_and_scope_note stays partial with copy-ready template;
+        # extra_fields['uncertainty'] merges instead of wiping pipeline material_conflict; quote hint keeps excerpt.
+        case = dict(helpers.SAMPLE_CASE)
+        case["source_language"] = "zh"
+        case["output_contract"] = {
+            "bilingual_alignment": "array",
+            "evidence": "array of verbatim source quotes with page numbers",
+            "uncertainty": "array",
+            "status": "string",
+            "conflict_and_scope_note": "string: confirm physical pages translated and any metadata conflict",
+        }
+        i, w, o = make_case("assemble-v140-c8c9c11", case=case)
+        self.assertEqual(run_lt(["prepare"], i, w, o)[0], 0)
+        segs = read_json(os.path.join(w, "segments.json"))["segments"]
+        write(os.path.join(w, "tr", "batch_01.txt"), translation_file(helpers.translate_sample(segs)))
+        rc1, txt1 = run_lt(["finalize"], i, w, o)
+        self.assertEqual(rc1, 0, txt1)
+        self.assertIn("extra_fields.json", txt1)
+        self.assertIn('{"conflict_and_scope_note":', txt1)
+        res1 = read_json(os.path.join(o, "result.json"))
+        self.assertEqual(res1["status"], "partial")
+        self.assertTrue(res1["evidence"] and res1["evidence"][0].get("excerpt"))
+        write(os.path.join(w, "extra_fields.json"), json.dumps({
+            "conflict_and_scope_note": "case.json 标为 zh，实为英文论文。",
+            "uncertainty": ["agent added note on domain mismatch"],
+        }, ensure_ascii=False))
+        rc2, txt2 = run_lt(["finalize"], i, w, o)
+        self.assertEqual(rc2, 0, txt2)
+        res2 = read_json(os.path.join(o, "result.json"))
+        self.assertEqual(res2["status"], "success")
+        self.assertTrue(any(isinstance(u, dict) and u.get("type") == "material_conflict" for u in res2["uncertainty"]))
+        self.assertTrue(any(isinstance(u, dict) and "agent added note" in u.get("text", "") for u in res2["uncertainty"]))
+
 
 if __name__ == "__main__":
     unittest.main()

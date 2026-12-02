@@ -1235,8 +1235,10 @@ def cmd_finalize(args):
         unfilled += [member for item in contract for member in item.get("missing", [])]
         out("契约字段：%s" % "；".join("%s←%s" % (item["field"], item["provider"] or "未填") for item in contract))
         if unfilled:
-            out("★ 这些契约字段脚本无法自动填写：%s。请把它们写进 %s/extra_fields.json（一个 JSON 对象，键为字段名；"
-                "对象字段的成员写成 \"字段.成员\"），再运行一次 finalize。" % ("、".join(unfilled), st.show(state["work_dir"])))
+            ef_path = st.show(os.path.join(state["work_dir"], "extra_fields.json"))
+            sample_obj = json.dumps({k: "<请按任务说明如实填写>" for k in unfilled[:6]}, ensure_ascii=False)
+            out("★ 这些契约字段脚本无法自动填写：%s。请直接写入 %s（模板：%s），再运行一次 finalize。"
+                % ("、".join(unfilled), ef_path, sample_obj))
     if extra_problem:
         out("! " + extra_problem)
     if canon.get("added_by_agent"):

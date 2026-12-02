@@ -1,8 +1,8 @@
 ---
 name: weekly-skill
-description: "科研文献翻译与译文核验（英↔中）。凡任务要求翻译论文、文献或 PDF 的全文、章节、指定段落，或要求双语对照、术语表、译文核验、把结果写入 result.json 时，先加载本 Skill 再动手。配套脚本自动抽取原文并分段编号（跨页跨栏接续）、锁定术语并全篇回填、分批续译、核验数字/单位/公式/图表编号/文献引用、生成句级对齐，并按 case.json 的 output_contract 组装 /app/output/result.json。非翻译或非文献核验任务（如纯代码开发、闲聊、数据分析）勿加载本 Skill。Use for any scientific paper or literature translation task: translate, bilingual alignment, glossary, translation QA."
+description: "科研文献翻译与译文核验（英↔中）。凡任务要求翻译论文、文献（含 PDF、Markdown、case.json 内联段落）的全文、章节或指定段落，或要求双语对照、术语表、已有译稿核验与修订、把结果写入 result.json 时，务必先加载本 Skill 再动手。配套脚本自动抽取原文并分段编号（跨页跨栏接续）、锁定术语并全篇回填、分批续译、核验数字/单位/公式/图表编号/文献引用、生成句级对齐，并按 case.json 的 output_contract 组装 /app/output/result.json。非翻译或非文献核验任务（如纯代码开发、闲聊、数据分析）勿加载本 Skill。Use for any scientific paper or literature translation task (PDF, Markdown, embedded case.json paragraphs, or draft translation revision/QA): translate, bilingual alignment, glossary, translation QA."
 metadata:
-  version: "1.3.0"
+  version: "1.4.0"
   language: zh-CN
   license: MIT
 ---
@@ -54,13 +54,25 @@ python3 -B /skills/weekly-skill/scripts/lt.py <命令>
 2. **术语**：术语表里的术语必须用表中译名，全篇一致；英译中时，仅对 `LT next` 标出的核心术语 `〔首现〕`（或原文自带缩写的术语，如“检索增强生成（RAG）”）在正文首次出现时括注一次原文或缩写，其余位置、常见词组以及标题与小标题不加英文括注，避免段内堆砌括号影响流畅度；中译英时不加中文括注。
 3. **保留项原样**：每段标题行“保留项”列出的内容必须原样出现在译文中，包括数字、小数位、正负号、单位、变量与行内公式、化学式、缩写，以及文献引用标记（`[12]`、上标数字、`Smith et al., 2020`，作者姓名不译）。
 4. **编号写法**：Fig. 2a → 图 2a；Table 1 → 表 1；Eq. (3) → 式 (3)；Section 3.2 → 第 3.2 节；Ref. 41 → 文献 41；标题编号照抄（“2.1 Methods” → “2.1 方法”）。
-5. **逻辑与指代关系**：否定、限定（only、at least、up to、unless）、因果、让步、对照（rather than、in contrast）、前者/后者（the former/the latter）与 respectively 的指代和对应关系必须和原文一致，宁可句子长一点也不要丢。
-6. **拿不准就标出来**：写 `@@uncertain 段号: 说明`，不要含混带过，不要编造。原文残缺或乱码的地方照实说明。
-7. **不用管的部分**：行间公式、参考文献列表、作者与单位、图内文字由脚本原样保留并在结果中注明。
+5. **逻辑、极性与指代关系**：否定、限定（only、at least、up to、unless）、因果、让步、对照（rather than、in contrast）、前者/后者（the former/the latter）、双重否定（cannot rule out → 无法排除，切勿翻转为“已排除”）与 respectively 的对应关系必须和原文一致；推测词（may/might/suggest）不得拔高为“证明/必然”；数字量级词（万/亿/million/billion）不得漏译；概念表表头逐格保留 `No / -free / without` 否定与免除限定（如 `No extra LLM` 译为“无需额外 LLM”而非“额外 LLM”，`Pre-LLM` 译为“LLM 调用前”而非“前置 LLM”）。
+6. **学术文体**：英译中遵循学术中文习惯——`(ours)` 译为“本文”或“本文方法”而非“我们的”；化被动为主动或无主句，减少生硬“被”字句；中文正文中的作者年份引用统一采用全角标点与规范写法。
+7. **拿不准就标出来**：写 `@@uncertain 段号: 说明`，不要含混带过，不要编造。原文残缺或乱码的地方照实说明。
+8. **不用管的部分**：行间公式、参考文献列表、作者与单位、图内文字由脚本原样保留并在结果中注明。
+
+## 交付前校验门（Validation）
+
+交付 `/app/output/result.json` 前由脚本 + 语义抽检逐项把关：
+
+1. **契约与状态自洽**：`case_id` 逐字回填，`output_contract` 全部必填字段已填齐；任一必填字段未填或仍有未解错误时 `status` 必须为 `partial`，绝不虚报 `success`。
+2. **覆盖与对齐**：范围内 100% 段落对齐，无漏段、跳段、错序或跨页截断。
+3. **术语与保留项**：锁定术语全篇一致，重复英文括注已清除；数字与量级（万/million）、正负号（含 `−`）、单位、公式、引文标记与图表编号 100% 守恒，无跨句数值对调。
+4. **逻辑与表头极性**：否定、双重否定、限定、推测强度、指代关系与表头 `No/-free` 极性零反转。
+5. **证据与诚实边界**：每段保留来源锚点、译法依据与机器检测到的 `material_conflict`/存疑记录（`extra_fields.json` 中的 `uncertainty` 会自动合并，不覆盖脚本存疑）。
 
 ## 时间与预算
 
 每条命令第一行都有用时提示，整场预算 900 秒、64 次模型请求、单次回复 16384 token。
+参考节奏：`prepare/scope ≤2 次 → 定术语 ≤2 次 → 分批译 ≤42 次 → check/fix ≤10 次 → finalize ≤2 次`。
 
 - 一批一批地写，不要把多批译文塞进同一次回复；思考保持简洁，切勿单段反复斟酌导致撞上单次回复 16384 token 上限。
 - 若当前批段落较多，可只写完前 5～8 段后直接运行 `LT next`（脚本自动把本批剩余段排入新文件，绝不覆盖已写内容），或在 `prepare` 时用 `--batch-chars 3500` 缩小批次。

@@ -90,6 +90,7 @@ python -B -m unittest discover -s tests -t .
 | 1.1.0 | 输出变小：输出目录只写 `result.json`，四份报告改写到工作目录的 `reports/`；`result.json` 不缩进，句级对齐只记句号，定位不再摘抄原文，主结果不再把全文译文和段落对各写一遍。读取 1.0.0 结果的程序需要改两处：`sentences` 由句子列表变为句数和 `map`，`basis.terms` 由对象变为 `原文 → 译名` 的字符串、`basis.protected_tokens` 变为 `basis.protected` |
 | 1.2.0 | 扁平化为 5 个平级脚本（去除 `ltlib/` 嵌套包）；加固无 PyMuPDF 时的 `pdftotext` 双栏与断词/公式防护；新增 64 次请求预算估算与提前收口提示；精准首现括注与重复括注自动剥离、通用大写缩写默认原样保留、中译英双向核验对等、`prepare` 章节目录与 `finalize` 顶层键回显 |
 | 1.3.0 | 契约驱动诚实状态（必填契约字段未填时自动降为 `partial` 而非 `success`）；含文字表头的轻量 PDF 表格默认纳入翻译并如实统计可译/保留数；`scope` 自动按新范围重筛未编辑术语表；新增疑似已有译稿识别、源语种标签冲突检测、每段非空译法依据 `basis`、`environment/resources.yaml` 工具路径回退发现与指代/对照关系提示词 |
+| 1.4.0 | 双向数字量级词绑定（拦截 `150万→150` 与 `1.5 million→1.5`）；`case.json` 内嵌段落数组与无空格中文全文发现；修复 `_NUMBER_RE` 回溯截断（消除 `Chen 等, 2025c` 误报 `202`）；修复自定义 `*_note` 字段被 `translation` 说明劫持；`extra_fields.json` 中的 `uncertainty` 自动合并而非覆盖脚本检测项，并在 `finalize` 直接输出可照抄模板；修复旋转 PDF 表头按纵坐标错序及表格行粘连问题（按左到右恢复真实列序并分清各行）；新增 1:1 句级数值对调、表头 `No/-free` 极性、推测拔高与双重否定极性核验，以及 `SKILL.md` 阶段预算与交付校验门 |
 
 ## 许可
 

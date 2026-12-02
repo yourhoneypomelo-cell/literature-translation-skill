@@ -477,6 +477,16 @@ _LEADING_VERB_NOISE = {
     "achieving", "improving", "reducing", "increasing", "decreasing", "preserving", "maintaining",
     "addressing", "handling", "solving", "exploring", "investigating", "analyzing", "examining",
 }
+# Scientific unit tokens must not anchor the edge of a mined glossary n-gram (e.g. 'mm penetration depth').
+_UNIT_EDGE_NOISE = {
+    "mm", "cm", "nm", "um", "km", "dm", "pm", "fm",
+    "ms", "ns", "us", "ps", "fs", "min", "hr", "hrs",
+    "ev", "mev", "kev", "gev", "tev", "mv", "kv", "ma", "ua", "na",
+    "mg", "kg", "ug", "ng", "pg", "ml", "ul", "nl", "dl",
+    "hz", "khz", "mhz", "ghz", "thz",
+    "pa", "kpa", "mpa", "gpa", "bar", "mbar", "atm", "torr",
+    "mol", "mmol", "umol", "nmol", "ppm", "ppb", "wt", "vol", "db", "mw", "kw", "gw",
+}
 _CJK_TERM_DEF_RE = re.compile(
     r"([\u4e00-\u9fff]{2,14})\s*[\uff08(]\s*([A-Za-z][A-Za-z0-9\s\-]{1,48})\s*[\uff09)]")
 
@@ -627,6 +637,8 @@ def mine_candidates(segments, known=(), seed=(), limit=40, target_lang="zh"):
                     if gram[0] in EDGE_STOP or gram[-1] in EDGE_STOP:
                         continue
                     if gram[0] in _LEADING_VERB_NOISE:
+                        continue
+                    if gram[0] in _UNIT_EDGE_NOISE or gram[-1] in _UNIT_EDGE_NOISE:
                         continue
                     if len(set(gram)) < len(gram):
                         continue
@@ -849,8 +861,8 @@ _URL_RE = re.compile(r"https?://[^\s)\]>\u3002\uff0c]+|\bdoi:\s*10\.\d{4,9}/[^\s
                      r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
 _BRACKET_CITE_RE = re.compile(r"\[\s*\d{1,3}[a-z]?(?:\s*[,;\-]\s*\d{1,3}[a-z]?)*\s*\]")
 _AUTHOR_YEAR_RE = re.compile(
-    r"(?P<name>[A-Z][A-Za-z'\u00c0-\u024f\-]+)(?P<group>\s+(?:et\s+al\.?|and\s+[A-Z][A-Za-z'\u00c0-\u024f\-]+|"
-    r"&\s+[A-Z][A-Za-z'\u00c0-\u024f\-]+))?,?\s*(?P<open>\(?)(?P<year>(?:19|20)\d{2}[a-z]?)(?![\d])")
+    r"(?P<name>[A-Z][A-Za-z'\u00c0-\u024f\-]+)(?P<group>\s*(?:et\s+al\.?|\u7b49|\s+(?:and|\u4e0e|\u548c)\s+[A-Z][A-Za-z'\u00c0-\u024f\-]+|"
+    r"\s*&\s+[A-Z][A-Za-z'\u00c0-\u024f\-]+))?[,，]?\s*(?P<open>[\(（]?)(?P<year>(?:19|20)\d{2}[a-z]?)(?![\d])")
 _IDENT_RE = re.compile(
     r"(?<![A-Za-z0-9\u4e00-\u9fff])(?:[A-Za-z\u0370-\u03ff][A-Za-z\u0370-\u03ff]*\d[A-Za-z0-9\u0370-\u03ff]*"
     r"(?:[-/][A-Z0-9][A-Za-z0-9]*)*|\d+[A-Z][A-Za-z0-9]*(?:[-/][A-Z0-9][A-Za-z0-9]*)*)(?![A-Za-z0-9])")
@@ -860,9 +872,9 @@ _UNIT_ONE = r"(?:" + _UNIT_ALT + r")"
 # the next unit carries an exponent (L m^-2 h^-1, mA cm-2). A bare word after a space is not a unit.
 _NUMBER_RE = re.compile(
     r"(?P<sign>(?<![A-Za-z0-9.)\]^])-)?(?P<num>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
-    r"(?P<exp>\s*[x\u00d7*\u00b7]\s*10\s*\^?\s*\{?\(?-?\d+\)?\}?|[eE][-+]?\d+(?![A-Za-z]))?"
+    r"(?P<exp>\s*[x\u00d7*\u00b7]\s*10\s*\^?\s*\{?\(?-?\d+\)?\}?|[eE][-+]?\d+(?![A-Za-z0-9]))?"
     r"(?P<gap>\s*-?\s*)?(?P<unit>" + _UNIT_ONE + r"(?:\^?-?\d)?(?:(?:\s*[/\u00b7]\s*|\.)" + _UNIT_ONE +
-    r"(?:\^?-?\d)?|\s+" + _UNIT_ONE + r"(?:\^-?\d|-\d))*)?(?![A-Za-z])")
+    r"(?:\^?-?\d)?|\s+" + _UNIT_ONE + r"(?:\^-?\d|-\d))*)?(?![A-Za-z0-9])")
 _BRACED_EXP_RE = re.compile(r"\^\s*[{(]\s*([-+]?\d+)\s*[})]")
 _UNIT_EXPONENT_LEAD_RE = re.compile(r"[A-Za-z\u0370-\u03ff\u00b5\u00c5\u2126\u00b0%]\^[-+]?$")
 _COMMON_ACRONYMS = {"USA", "UK", "US", "EU", "UN", "PR", "CEO", "II", "III", "IV", "VI", "VII", "VIII", "IX", "XI",
@@ -1279,6 +1291,85 @@ def _added_number_findings(source_tokens, target_tokens, target_plain, source_te
     return findings
 
 
+_COMPACT_SCALE_RE = re.compile(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*([KkMmBbTt])(?![A-Za-z0-9])")
+_COMPACT_SCALE_VAL = {"k": 1e3, "m": 1e6, "b": 1e9, "t": 1e12}
+
+
+def _target_scaled_values(target_tokens, target_plain, zh_values):
+    """All numeric magnitudes expressed in the target, including scale words (万/亿/million/1.5M) and full digits."""
+    vals = list(zh_values)
+    for t in target_tokens:
+        if t["kind"] != "number":
+            continue
+        try:
+            base = float(t["number"])
+        except ValueError:
+            continue
+        if t.get("scale"):
+            vals.append(base * MULTIPLIERS[t["scale"]])
+        elif t.get("zh_scale"):
+            vals.append(base * _ZH_SCALE_DICT[t["zh_scale"]])
+        elif "e" in t["key"]:
+            try:
+                vals.append(base * (10.0 ** int(t["key"].split("e", 1)[1])))
+            except ValueError:
+                pass
+        else:
+            vals.append(base)
+    for match in _COMPACT_SCALE_RE.finditer(target_plain):
+        try:
+            vals.append(float(match.group(1)) * _COMPACT_SCALE_VAL[match.group(2).lower()])
+        except ValueError:
+            pass
+    return vals
+
+
+def _sentence_swap_findings(source_text, target_text):
+    """Catch equal-inventory cross-sentence number swaps on 1:1 sentence-aligned multi-sentence paragraphs."""
+    if not source_text or not target_text:
+        return []
+    src_lang = guess_lang(source_text)
+    tgt_lang = guess_lang(target_text)
+    src_sents = split_sentences(prep(source_text), src_lang if src_lang in ("zh", "en") else None)
+    tgt_sents = split_sentences(prep(target_text), tgt_lang if tgt_lang in ("zh", "en") else None)
+    if len(src_sents) < 2 or len(src_sents) != len(tgt_sents):
+        return []
+
+    def sig_nums(text):
+        out = {}
+        for tok in extract(text, source_side=False):
+            if tok["kind"] != "number":
+                continue
+            num = tok["number"]
+            if not tok.get("unit") and "." not in num and "e" not in tok["key"] and re.match(r"^\d+$", num) and int(num) <= 10:
+                continue
+            out[tok["key"]] = tok["raw"]
+        return out
+
+    src_sets = [sig_nums(s) for s in src_sents]
+    tgt_sets = [sig_nums(t) for t in tgt_sents]
+    all_src = {k for d in src_sets for k in d}
+    all_tgt = {k for d in tgt_sets for k in d}
+    if len(all_src) < 2:
+        return []
+    findings = []
+    seen = set()
+    for idx, (smap, tmap) in enumerate(zip(src_sets, tgt_sets)):
+        if not smap or not tmap:
+            continue
+        for key, raw in smap.items():
+            if key in tmap or key not in all_tgt or key in seen:
+                continue
+            # Flag only when the aligned target sentence holds a different source-paragraph number from another sentence.
+            foreign = [tk for tk in tmap if tk not in smap and tk in all_src]
+            if foreign:
+                seen.add(key)
+                findings.append({"kind": "number_swap", "raw": raw, "level": "warn",
+                                 "message": "句级数值错位：原文第 %d 句的 %s 未出现在对应译句中，疑似与他句数值对调"
+                                            % (idx + 1, raw)})
+    return findings
+
+
 def compare(source_tokens, target_text, glossary_sources=(), source_text=None, glossary_targets=()):
     """Check that the protected tokens of the source appear in the target.
 
@@ -1336,38 +1427,42 @@ def compare(source_tokens, target_text, glossary_sources=(), source_text=None, g
         elif kind == "number":
             key = token["key"]
             number = token["number"]
-            count = used.get(key, 0)
-            present = target_numbers.get(key, 0) > count
-            if present:
-                used[key] = count + 1
-            elif key in target_numbers or ("e" not in key and number in loose_numbers):
-                # The same value appears fewer times, or inside another token. A power of ten is not
-                # accepted this way: 3 × 10^-5 is not kept by a "3" somewhere else in the paragraph.
-                present = True
-            if not present and token.get("scale"):
-                value = float(number) * MULTIPLIERS[token["scale"]]
-                present = any(abs(v - value) <= 1e-9 * max(1.0, value) for v in zh_values) or \
+            scale_word = token.get("scale") or token.get("zh_scale")
+            if scale_word:
+                # Magnitude-bound check: never let bare "150" satisfy "150万" or bare "1.5" satisfy "1.5 million".
+                mult = MULTIPLIERS[token["scale"]] if token.get("scale") else _ZH_SCALE_DICT[token["zh_scale"]]
+                value = float(number) * mult
+                scaled_vals = _target_scaled_values(target_tokens, target_plain, zh_values)
+                present = any(abs(v - value) <= 1e-6 * max(1.0, value) for v in scaled_vals) or \
                     ("%g" % value) in loose_numbers
-            if not present and token.get("zh_scale"):
-                value = float(number) * _ZH_SCALE_DICT[token["zh_scale"]]
-                en_values = [float(t["number"]) * MULTIPLIERS[t["scale"]]
-                             for t in target_tokens if t["kind"] == "number" and t.get("scale")]
-                present = any(abs(v - value) <= 1e-6 * max(1.0, value) for v in en_values) or \
-                    ("%g" % value) in loose_numbers
-            if not present and re.match(r"^\d+$", number) and int(number) <= 10 and not token["unit"] and \
-                    "e" not in key:
-                en_word = next((w for w, v in _EN_WORD_NUMS.items() if v == int(number)), None)
-                present = any(c in target for c in ZH_DIGITS[int(number)]) or \
-                    bool(en_word and re.search(r"\b%s\b" % en_word, target.lower()))
-            if not present and "e" in key:
-                mantissa, exponent = key.split("e", 1)
-                present = bool(re.search(re.escape(mantissa) + r"\s*[x\u00d7*\u00b7]\s*10\s*\^?\s*\{?\(?" +
-                                         re.escape(exponent), target))
-            if not present:
-                shown = number if "e" not in key else "%s×10^%s" % tuple(key.split("e", 1))
-                findings.append({"kind": kind, "raw": raw, "level": "error",
-                                 "message": "数字 %s 缺失或被改动" % shown})
-                continue
+                if not present:
+                    shown = "%s%s" % (number, token["zh_scale"]) if token.get("zh_scale") else "%s %s" % (number, token["scale"])
+                    findings.append({"kind": kind, "raw": shown, "level": "error",
+                                     "message": "数字量级 %s 缺失或被改动（注意万/亿/million 等量级词）" % shown})
+                    continue
+            else:
+                count = used.get(key, 0)
+                present = target_numbers.get(key, 0) > count
+                if present:
+                    used[key] = count + 1
+                elif key in target_numbers or ("e" not in key and number in loose_numbers):
+                    # The same value appears fewer times, or inside another token. A power of ten is not
+                    # accepted this way: 3 × 10^-5 is not kept by a "3" somewhere else in the paragraph.
+                    present = True
+                if not present and re.match(r"^\d+$", number) and int(number) <= 10 and not token["unit"] and \
+                        "e" not in key:
+                    en_word = next((w for w, v in _EN_WORD_NUMS.items() if v == int(number)), None)
+                    present = any(c in target for c in ZH_DIGITS[int(number)]) or \
+                        bool(en_word and re.search(r"\b%s\b" % en_word, target.lower()))
+                if not present and "e" in key:
+                    mantissa, exponent = key.split("e", 1)
+                    present = bool(re.search(re.escape(mantissa) + r"\s*[x\u00d7*\u00b7]\s*10\s*\^?\s*\{?\(?" +
+                                             re.escape(exponent), target))
+                if not present:
+                    shown = number if "e" not in key else "%s×10^%s" % tuple(key.split("e", 1))
+                    findings.append({"kind": kind, "raw": raw, "level": "error",
+                                     "message": "数字 %s 缺失或被改动" % shown})
+                    continue
             if token["sign"] and not re.search(r"-\s*" + re.escape(number), target) and "负" not in target:
                 findings.append({"kind": kind, "raw": raw, "level": "error",
                                  "message": "%s 前的负号缺失" % number})
@@ -1398,6 +1493,7 @@ def compare(source_tokens, target_text, glossary_sources=(), source_text=None, g
             findings.append({"kind": kind, "raw": raw, "level": "warn",
                              "message": "缩写 %s 未保留" % base})
     findings.extend(_added_number_findings(source_tokens, target_tokens, target_plain, source_text, glossary_targets))
+    findings.extend(_sentence_swap_findings(source_text, target_text))
     return findings
 
 
@@ -1423,6 +1519,46 @@ def _cue_kept(alternatives, text):
     return any(word and word in text for word in alternatives.split("|"))
 
 
+_EN_TENTATIVE_RE = re.compile(
+    r"\b(?:may|might|could|possibly|perhaps|suggest(?:s|ed|ing)?|appear(?:s|ed)?\s+to|seem(?:s|ed)?\s+to)\b", re.I)
+_EN_STRONG_CERT_RE = re.compile(
+    r"\b(?:prov(?:e|es|ed|en)|demonstrat(?:e|es|ed)|confirm(?:s|ed)?|establish(?:es|ed)?|"
+    r"guarante(?:e|es|ed)|definitely|certainly|necessarily|inevitably)\b", re.I)
+_ZH_INFLATE_CERT_RE = re.compile(r"确凿证明|证明了?|证实了?|必然|必定|肯定会|毫无疑问")
+_EN_DOUBLE_NEG_RE = re.compile(r"\bcannot\s+(?:rule\s+out|exclude|dismiss)\b|\bcan\s+not\s+(?:rule\s+out|exclude|dismiss)\b", re.I)
+_ZH_DOUBLE_NEG_KEEP_RE = re.compile(r"(?:无法|不能|难以|不可|尚不能|不能完全|不|未)[^，。；;]{0,6}排除")
+_EN_CELL_NEG_RE = re.compile(r"\b(?:no|not|without|none|zero)\b|-free\b", re.I)
+_ZH_CELL_NEG_RE = re.compile(r"[无不免零未非没]")
+
+
+def _table_cell_negation_findings(source, target, zh_to_en):
+    """Detect dropped negation/free qualifiers inside short multi-line or pipe-delimited table headers."""
+    if zh_to_en:
+        return []
+    src_lines = [ln.strip() for ln in source.splitlines() if ln.strip()]
+    if not src_lines:
+        return []
+    has_pipe_header = "|" in src_lines[0] and src_lines[0].count("|") >= 2
+    if len(src_lines) < 3 and not has_pipe_header:
+        return []
+    src_cells = [c.strip() for c in src_lines[0].split("|") if c.strip()] if has_pipe_header else src_lines
+    neg_lines = [ln for ln in src_cells if len(ln) <= 45 and _EN_CELL_NEG_RE.search(ln)]
+    if len(neg_lines) < 2:
+        return []
+    tgt_lines = [ln.strip() for ln in target.splitlines() if ln.strip()]
+    if tgt_lines and "|" in tgt_lines[0]:
+        cells = [c.strip() for c in tgt_lines[0].split("|") if c.strip()]
+    else:
+        cells = tgt_lines[: max(len(src_cells), len(neg_lines) + 2)]
+    tgt_neg_cells = sum(1 for c in cells if _ZH_CELL_NEG_RE.search(c))
+    if tgt_neg_cells < len(neg_lines):
+        sample = " / ".join(neg_lines[:3])
+        return [{"kind": "logic", "raw": sample[:60], "level": "warn", "cue": "negation",
+                 "message": "表头或分项中的否定/免除限定（原文 %d 处，如 %s）在译文中仅见 %d 处，请核对是否漏译“无/免/不”"
+                            % (len(neg_lines), sample[:40], tgt_neg_cells)}]
+    return []
+
+
 def negation_findings(source_text, target_text, target_lang="zh"):
     """Cues of negation, limits, hedging and logic in the source that have no counterpart in the target.
 
@@ -1435,8 +1571,18 @@ def negation_findings(source_text, target_text, target_lang="zh"):
     zh_to_en = (target_lang == "en")
     source_sentences = split_sentences(source, "zh" if zh_to_en else "en") or [source]
     target_sentences = split_sentences(target, "en" if zh_to_en else "zh") or [target]
-    if len(source_sentences) == len(target_sentences):
+    src_lines = [ln.strip() for ln in source.splitlines() if ln.strip()]
+    tgt_lines = [ln.strip() for ln in target.splitlines() if ln.strip()]
+    short_multiline = len(src_lines) >= 3 and sum(1 for ln in src_lines if len(ln) <= 60) >= 3
+    has_pipe_header = bool(src_lines and src_lines[0].count("|") >= 2)
+    if short_multiline and len(src_lines) == len(tgt_lines):
+        pairs = list(zip(src_lines, tgt_lines))
+        if has_pipe_header:
+            findings.extend(_table_cell_negation_findings(source, target, zh_to_en))
+    elif len(source_sentences) == len(target_sentences):
         pairs = list(zip(source_sentences, target_sentences))
+        if short_multiline or has_pipe_header:
+            findings.extend(_table_cell_negation_findings(source, target, zh_to_en))
     elif len(source_sentences) >= 2 and len(target_sentences) >= 2:
         aligned = aligner.align(source_sentences, target_sentences)
         pairs = []
@@ -1450,8 +1596,12 @@ def negation_findings(source_text, target_text, target_lang="zh"):
             pairs.append((src_piece, tgt_piece))
         if not pairs:
             pairs = [(source, target)]
+        if short_multiline or has_pipe_header:
+            findings.extend(_table_cell_negation_findings(source, target, zh_to_en))
     else:
         pairs = [(source, target)]
+        if short_multiline or has_pipe_header:
+            findings.extend(_table_cell_negation_findings(source, target, zh_to_en))
     seen = set()
     for src, tgt in pairs:
         if zh_to_en:
@@ -1478,6 +1628,22 @@ def negation_findings(source_text, target_text, target_lang="zh"):
                 seen.add((name, raw))
                 findings.append({"kind": "logic", "raw": raw, "level": "warn", "cue": name,
                                  "message": "原文的%s表达在译文中没有找到常见的对应说法" % CUE_LABEL.get(name, name)})
+            # Hedge inflation: tentative source claim upgraded into strong certainty wording in Chinese.
+            t_hits = _EN_TENTATIVE_RE.findall(src)
+            if t_hits and not _EN_STRONG_CERT_RE.search(src) and _ZH_INFLATE_CERT_RE.search(tgt):
+                raw = "/".join(sorted(set(h.strip().lower() for h in t_hits)))[:60]
+                if ("hedge_inflation", raw) not in seen:
+                    seen.add(("hedge_inflation", raw))
+                    findings.append({"kind": "logic", "raw": raw, "level": "warn", "cue": "hedge_inflation",
+                                     "message": "原文为推测/缓和表述（%s），译文出现强断言词，请确认是否过度拔高论断强度" % raw})
+            # Double-negation polarity check (e.g. 'cannot rule out' flipped to '已彻底排除').
+            dn_hits = _EN_DOUBLE_NEG_RE.findall(src)
+            if dn_hits and not _ZH_DOUBLE_NEG_KEEP_RE.search(tgt):
+                raw = "/".join(sorted(set(h.strip().lower() for h in dn_hits)))[:60]
+                if ("double_negation", raw) not in seen:
+                    seen.add(("double_negation", raw))
+                    findings.append({"kind": "logic", "raw": raw, "level": "warn", "cue": "double_negation",
+                                     "message": "原文含双重否定（%s），译文疑似将极性翻转为相反结论" % raw})
     return findings
 
 
@@ -1643,7 +1809,7 @@ def check_segment(segment, translation, matcher, target_lang, notes=None, key_ac
     counted = [t for t in tokens if t["kind"] not in ("acronym",)]
     lost = {}
     for finding in findings:
-        if finding["kind"] not in ("unit", "number_added"):
+        if finding["kind"] not in ("unit", "number_added", "number_swap"):
             lost[finding["kind"]] = lost.get(finding["kind"], 0) + 1
         result["issues"].append(_issue(finding["level"], finding["kind"], finding["message"], finding["raw"]))
     by_kind = {}

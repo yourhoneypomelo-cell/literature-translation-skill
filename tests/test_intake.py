@@ -848,6 +848,37 @@ class PrepareCommand(unittest.TestCase):
             extract.shutil.which = old_which
             extract.os.access = old_access
 
+    def test_v140_rotated_table_headers_ordered_left_to_right_and_rows_separated(self):
+        pdf = os.path.join(helpers.ROOT, "samples", "arxiv-2611.34188v1.pdf")
+        if not os.path.isfile(pdf):
+            self.skipTest("MINE sample PDF not present")
+        ir = extract.extract_document(pdf, pages=[3])
+        if ir.get("method") != "pymupdf":
+            self.skipTest("Rotated header geometry test requires PyMuPDF")
+        segs, _, _ = segment.build_segments(ir, "zh")
+        tab = next(s for s in segs if s["kind"] == "table" and "Train-free" in s["text"])
+        lines = tab["text"].splitlines()
+        self.assertEqual(lines[0], "Method | Train-free | No labels | No extra LLM | Pre-LLM | Formal obj.")
+        self.assertTrue(lines[1].startswith("Prompt-eng."))
+        self.assertTrue(lines[2].startswith("Heuristic"))
+        self.assertTrue(lines[3].startswith("INDIRECT-PIA"))
+        self.assertTrue(lines[4].startswith("MINE (ours)"))
+
+    def test_v140_borderless_markdown_pipe_table_preserves_rows(self):
+        md = (
+            "## 3. Design Comparison\n\n"
+            "Method | Train-free | No labels | No extra LLM\n"
+            "Prompt-eng. | ✓ | ✓ | ✓\n"
+            "MINE (ours) | ✓ | ✓ | ✓\n\n"
+            "A single prose sentence with |x| absolute value stays a paragraph.\n"
+        )
+        blocks = extract.logical_from_text(md, markdown=True)
+        tab = next(b for b in blocks if b["kind_hint"] == "table")
+        self.assertEqual(len(tab["text"].splitlines()), 3)
+        self.assertTrue(tab["text"].splitlines()[0].startswith("Method | Train-free"))
+        prose = next(b for b in blocks if "|x|" in b["text"])
+        self.assertIsNone(prose["kind_hint"])
+
 
 if __name__ == "__main__":
     unittest.main()

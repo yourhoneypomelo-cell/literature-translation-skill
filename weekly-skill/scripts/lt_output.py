@@ -10,7 +10,7 @@ import time
 
 from lt_check import load_glossary_file, parse_glossary_value
 from lt_intake import DOC_EXT, JSON_EXT, detect_type, read_text_file
-from lt_text import SKILL_NAME, __version__, shorten, split_sentences
+from lt_text import SKILL_NAME, __version__, cjk_count, shorten, split_sentences
 
 
 # ===========================================================================
@@ -24,7 +24,7 @@ CONTRACT_KEY_RE = re.compile(
 GLOSSARY_NAME_RE = re.compile(r"glossar|terminolog|termbase|term[_\- ]?(list|table|base|bank)|术语|词表|词汇表", re.I)
 GLOSSARY_KEY_RE = re.compile(r"^(glossary|terminology|terms?|term[_\- ]?(list|table|base)|术语表?|词表)$", re.I)
 SKIP_NAME_RE = re.compile(r"^(case\.json|task\.md|readme(\..*)?|resources\.ya?ml|license.*|result\.json)$", re.I)
-SOURCE_KEY_RE = re.compile(r"paper|source|material|document|article|pdf|text|content|manuscript|原文|文献|材料|论文", re.I)
+SOURCE_KEY_RE = re.compile(r"paper|source|material|document|article|pdf|text|content|manuscript|excerpt|passage|body|paragraphs?|sections?|原文|文献|材料|论文|摘录|节选|正文", re.I)
 DRAFT_NAME_RE = re.compile(
     r"(?:^|[_\-/ ])(draft|translat(?:ed|ion)|zh[_\- ]?draft|cn[_\- ]?draft|existing[_\- ]?translat|"
     r"target[_\- ]?draft|译文|译稿|初译)(?:[_\-. ]|$)", re.I)
@@ -322,6 +322,41 @@ def _walk_strings(value, path="$", depth=0):
                 yield found
 
 
+def _collect_inline_lists(case, path="$", depth=0):
+    """Collect embedded lists of paragraphs or sections inside case.json as whole documents."""
+    found = []
+    if not isinstance(case, dict) or depth > 3:
+        return found
+    for key, value in case.items():
+        kstr = str(key)
+        if CONTRACT_KEY_RE.match(kstr) or GLOSSARY_KEY_RE.match(kstr) or \
+                re.search(r"task|instruction|prompt|requirement|rubric|limit|note|hint|tag|keyword|pages?|page_range", kstr, re.I):
+            continue
+        subpath = "%s.%s" % (path, kstr)
+        if isinstance(value, list) and len(value) >= 2:
+            parts = []
+            for item in value[:600]:
+                if isinstance(item, str) and item.strip():
+                    parts.append(item.strip())
+                elif isinstance(item, dict):
+                    heading = next((str(item.get(hk)).strip() for hk in ("title", "heading", "section", "标题")
+                                    if isinstance(item.get(hk), str) and item.get(hk).strip()), "")
+                    body = next((str(item.get(bk)).strip() for bk in ("text", "content", "source", "paragraph", "body", "原文", "正文")
+                                 if isinstance(item.get(bk), str) and item.get(bk).strip()), "")
+                    if heading and body and heading != body:
+                        parts.append(heading + "\n\n" + body)
+                    elif body or heading:
+                        parts.append(body or heading)
+            joined = "\n\n".join(parts)
+            word_or_cjk = len(joined.split()) + cjk_count(joined)
+            if len(parts) >= 2 and (len(joined) >= 120 and word_or_cjk >= 20):
+                found.append({"json_path": subpath, "chars": len(joined), "text": joined,
+                              "role": "document" if SOURCE_KEY_RE.search(kstr) else "text", "is_list": True})
+        elif isinstance(value, dict):
+            found.extend(_collect_inline_lists(value, subpath, depth + 1))
+    return found
+
+
 def discover_materials(input_dir, case, case_path=None, task_path=None, limit=400):
     """List the files of the input folder and the texts inside the case.
 
@@ -361,6 +396,8 @@ def discover_materials(input_dir, case, case_path=None, task_path=None, limit=40
     inline = []
     glossary_values = []
     if isinstance(case, dict):
+        inline.extend(_collect_inline_lists(case))
+        inline_list_prefixes = tuple(item["json_path"] + "[" for item in inline)
         for key, value in case.items():
             if GLOSSARY_KEY_RE.match(str(key)) and isinstance(value, (dict, list, str)) and value:
                 if isinstance(value, str) and len(value) < 260 and "\n" not in value:
@@ -390,11 +427,17 @@ def discover_materials(input_dir, case, case_path=None, task_path=None, limit=40
                         elif entry["role"] == "skip":
                             entry["role"] = "document"
                         break
+                if len(stripped) < 120 or cjk_count(stripped) < 60:
+                    continue
+            if inline_list_prefixes and json_path.startswith(inline_list_prefixes):
                 continue
             key = json_path.rsplit(".", 1)[-1]
             if CONTRACT_KEY_RE.match(key.split("[")[0]) or "output_contract" in json_path:
                 continue
-            if len(stripped) >= 400 and len(stripped.split()) >= 40 or \
+            cjk = cjk_count(stripped)
+            if (len(stripped) >= 400 and (len(stripped.split()) >= 40 or cjk >= 120)) or \
+                    (cjk >= 60 and len(stripped) >= 120 and not
+                     re.search(r"task|instruction|prompt|requirement|description|rubric|说明|要求|任务", key, re.I)) or \
                     (len(stripped) >= 200 and SOURCE_KEY_RE.search(key) and not
                      re.search(r"task|instruction|prompt|requirement|description|rubric|说明|要求|任务", key, re.I)):
                 inline.append({"json_path": json_path, "chars": len(stripped), "text": stripped,
@@ -423,8 +466,8 @@ def discover_materials(input_dir, case, case_path=None, task_path=None, limit=40
         primary = max(documents, key=lambda f: (order.get(f["type"], 0), f["bytes"]))
     elif inline:
         best = max(inline, key=lambda item: (item["role"] == "document", item["chars"]))
-        primary = {"inline": True, "json_path": best["json_path"], "chars": best["chars"], "name":
-                   "case.json " + best["json_path"], "type": "inline"}
+        primary = {"inline": True, "json_path": best["json_path"], "chars": best["chars"], "text": best["text"],
+                   "name": "case.json " + best["json_path"], "type": "inline"}
     elif json_docs:
         primary = max(json_docs, key=lambda f: f["bytes"])
     return {"files": files, "inline": inline, "glossaries": [f for f in files if f["role"] == "glossary"],
@@ -590,7 +633,7 @@ FIELD_RULES = (
     ("pairs", r"bilingual|align|parallel|pairs?$|segments?$|paragraphs?$|对照|双语|段落|"
               r"sentence[_\- ]?(align|pairs?|map|level)|sentences$", r"对照|双语|aligned|bilingual"),
     ("translation", r"translat|译文|翻译|target[_\- ]?text|output[_\- ]?text|zh[_\- ]?text|result[_\- ]?text",
-     r"译文|翻译结果|translat"),
+     r"译文|翻译结果|full\s+translation|translated\s+(?:text|document|paper|content|version)|target\s+text"),
     ("evidence", r"evidence|locat|anchor|证据|定位|依据|source[_\- ]?(map|refs?|spans?|links?)$",
      r"证据|定位|evidence|location"),
     ("sources", r"sources?$|provenance|出处|来源|materials?$|inputs?$", r"来源|出处|provenance"),
@@ -1002,6 +1045,7 @@ def provider_for(name, hint=""):
                 return "translator_notes"
             if _RUN_WORDS_RE.match(prefix):
                 return "notes"
+            return None                       # a custom *_note field (e.g. conflict_and_scope_note) is written by the agent
         elif word in ("summary", "overview", "摘要", "总结", "概述", "小结"):
             if _VERIFY_WORDS_RE.search(prefix):
                 return "verification_summary"
@@ -1238,13 +1282,47 @@ def _provided(field, provider, canon):
     return value, carries
 
 
+def _merge_uncertainty_extra(base_items, extra_items):
+    """Merge agent-provided uncertainty entries into pipeline uncertainties without losing machine checks."""
+    merged = list(base_items or [])
+    existing_texts = set()
+    for item in merged:
+        if isinstance(item, dict):
+            existing_texts.add(str(item.get("text") or "").strip())
+        else:
+            existing_texts.add(str(item).strip())
+    prefer_dict = any(isinstance(item, dict) for item in merged)
+    for item in extra_items:
+        if isinstance(item, dict):
+            txt = str(item.get("text") or item.get("detail") or item.get("message") or "").strip()
+            if txt and txt in existing_texts:
+                continue
+            merged.append(item)
+            if txt:
+                existing_texts.add(txt)
+        else:
+            txt = str(item).strip()
+            if not txt or txt in existing_texts:
+                continue
+            merged.append({"id": None, "type": "agent", "text": txt} if prefer_dict else txt)
+            existing_texts.add(txt)
+    return merged
+
+
+_EVIDENCE_QUOTE_HINT_RE = re.compile(r"quote|excerpt|snippet|verbatim|摘录|引文|原句", re.I)
+
+
 def _fill_field(field, canon, extra, prefix=""):
     """Fill one contract field. Returns (value, report entry)."""
     name = field["name"]
     path = prefix + name
-    if path in extra:
-        return extra[path], {"field": path, "filled_by": "agent", "provider": "extra_fields.json", "missing": []}
     provider = provider_for(name, field.get("hint"))
+    if path in extra:
+        if provider == "uncertainty" and isinstance(extra[path], list) and isinstance(canon.get("uncertainty"), list):
+            merged = _merge_uncertainty_extra(canon["uncertainty"], extra[path])
+            return merged, {"field": path, "filled_by": "agent+skill", "provider": "uncertainty+extra_fields.json",
+                            "missing": [], "carries": []}
+        return extra[path], {"field": path, "filled_by": "agent", "provider": "extra_fields.json", "missing": []}
     if provider is not None and provider not in canon:
         provider = None
     child_fields = field.get("fields") or []
@@ -1261,9 +1339,10 @@ def _fill_field(field, canon, extra, prefix=""):
     if provider is not None:
         value, carries = _provided(field, provider, canon)
         missing = []
+        keep_quote = provider == "evidence" and bool(_EVIDENCE_QUOTE_HINT_RE.search(field.get("hint") or ""))
         if child_fields and isinstance(value, list):
             value = [_named_keys(item, child_fields, provider, languages) for item in value]
-        elif isinstance(value, list) and provider in OPTIONAL_KEYS:
+        elif isinstance(value, list) and provider in OPTIONAL_KEYS and not keep_quote:
             value = [_without_optional(item, provider) for item in value]
         elif child_fields and isinstance(value, dict) and not per_item:
             # The contract names the members of this object. They come first, each filled by its own

@@ -851,6 +851,28 @@ UNITS = {
 }
 _UNIT_KEYS = sorted(UNITS, key=len, reverse=True)
 _UNIT_ALT = "|".join(re.escape(u) for u in _UNIT_KEYS)
+ZH_UNITS_MAP = {
+    "毫电子伏特": "meV|毫电子伏", "毫电子伏": "meV|毫电子伏",
+    "千电子伏特": "keV|千电子伏", "千电子伏": "keV|千电子伏",
+    "兆电子伏特": "MeV|兆电子伏", "兆电子伏": "MeV|兆电子伏",
+    "电子伏特": "eV|电子伏", "电子伏": "eV|电子伏",
+    "摄氏度": "°C|℃|C", "华氏度": "°F|℉", "开尔文": "K|kelvin",
+    "纳米": "nm", "微米": "μm|um|µm", "毫米": "mm", "厘米": "cm", "千米": "km", "公里": "km",
+    "皮米": "pm", "飞米": "fm",
+    "毫升": "mL|ml", "微升": "μL|uL|µL", "纳升": "nL|nl",
+    "毫克": "mg", "微克": "μg|ug|µg", "纳克": "ng", "千克": "kg", "公斤": "kg",
+    "毫摩尔": "mmol", "微摩尔": "μmol|umol", "纳摩尔": "nmol", "摩尔": "mol",
+    "毫秒": "ms", "微秒": "μs|us|µs", "纳秒": "ns", "皮秒": "ps", "飞秒": "fs",
+    "千帕": "kPa", "兆帕": "MPa", "吉帕": "GPa", "毫巴": "mbar", "大气压": "atm",
+    "千焦": "kJ", "毫焦": "mJ", "焦耳": "J", "千卡": "kcal",
+    "毫瓦": "mW", "千瓦": "kW", "兆瓦": "MW", "千瓦时": "kWh",
+    "毫伏": "mV", "千伏": "kV", "兆伏": "MV", "伏特": "V",
+    "毫安": "mA", "微安": "μA|uA|µA", "纳安": "nA", "皮安": "pA",
+    "千欧": "kΩ|kohm", "兆欧": "MΩ|Mohm", "欧姆": "Ω|ohm",
+    "兆赫": "MHz", "吉赫": "GHz", "太赫兹": "THz", "千赫": "kHz", "赫兹": "Hz",
+    "微库": "μC|uC|µC", "库仑": "C", "特斯拉": "T", "毫特": "mT", "分贝": "dB",
+}
+_ZH_UNIT_RE = re.compile(r"^\s*(" + "|".join(re.escape(k) for k in sorted(ZH_UNITS_MAP, key=len, reverse=True)) + r")")
 MULTIPLIERS = {"hundred": 1e2, "thousand": 1e3, "million": 1e6, "billion": 1e9, "trillion": 1e12}
 ZH_MULTIPLIERS = (("万亿", 1e12), ("千亿", 1e11), ("百亿", 1e10), ("十亿", 1e9), ("亿", 1e8), ("千万", 1e7),
                   ("百万", 1e6), ("十万", 1e5), ("万", 1e4), ("千", 1e3), ("百", 1e2), ("兆", 1e12))
@@ -1094,6 +1116,12 @@ def extract(text, source_side=True):
             raw_num = raw_num[: match.start("unit") - match.start()].rstrip()
         if unit and unit not in UNITS and not re.match(r"^(%s)" % _UNIT_ALT, unit):
             unit = ""
+        zh_unit_tail = work[match.end():match.end() + 8]
+        if not unit:
+            zm = _ZH_UNIT_RE.match(zh_unit_tail)
+            if zm:
+                unit = zm.group(1)
+                raw_num = raw_num + zh_unit_tail[:zm.end()]
         tail = work[match.end():match.end() + 12].lower()
         scale = next((word for word in MULTIPLIERS if re.match(r"\s*%s\b" % word, tail)), None)
         zh_scale = next((w for w, _ in ZH_MULTIPLIERS if re.match(r"\s*" + re.escape(w), work[match.end():match.end() + 6])), None)
@@ -1502,6 +1530,8 @@ def compare(source_tokens, target_text, glossary_sources=(), source_text=None, g
             unit = token["unit"]
             if unit:
                 aliases = [unit] + [alias for alias in UNITS.get(unit, "").split("|") if alias]
+                if unit in ZH_UNITS_MAP:
+                    aliases += [alias for alias in ZH_UNITS_MAP[unit].split("|") if alias]
                 base = re.match(r"^(%s)" % _UNIT_ALT, unit)
                 if base and base.group(1) != unit:
                     aliases += [base.group(1)] + [a for a in UNITS.get(base.group(1), "").split("|") if a]
@@ -1560,8 +1590,40 @@ _EN_STRONG_CERT_RE = re.compile(
 _ZH_INFLATE_CERT_RE = re.compile(r"确凿证明|证明了?|证实了?|必然|必定|肯定会|毫无疑问")
 _EN_DOUBLE_NEG_RE = re.compile(r"\bcannot\s+(?:rule\s+out|exclude|dismiss)\b|\bcan\s+not\s+(?:rule\s+out|exclude|dismiss)\b", re.I)
 _ZH_DOUBLE_NEG_KEEP_RE = re.compile(r"(?:无法|不能|难以|不可|尚不能|不能完全|不|未)[^，。；;]{0,6}排除")
+_ZH_DOUBLE_NEG_SRC_RE = re.compile(r"(?:无法|不能|难以|尚不能|不能完全)\s*排除")
+_EN_NEG_BEFORE_RE = re.compile(r"\b(?:not|cannot|can't|unable\s+to|fail(?:s|ed)?\s+to|never|hardly)\b[^.;,]{0,24}\b(?:rule\s+out|eliminat|exclud|dismiss)", re.I)
+_EN_DOUBLE_NEG_FLIP_RE = re.compile(r"\b(?:rules?\s+out|ruled\s+out|eliminat(?:e|es|ed)|exclud(?:e|es|ed)|dismiss(?:es|ed)?)\b", re.I)
+_ZH_TENTATIVE_SRC_RE = re.compile(r"可能|或许|也许|似乎|提示|推测|有望")
+_ZH_STRONG_SRC_RE = re.compile(r"确凿证明|证实|必然|必定|毫无疑问")
+_EN_INFLATE_CERT_RE = re.compile(
+    r"\b(?:conclusively\s+prov(?:e|es|ed)|undoubtedly|certainly\s+prov(?:e|es|ed)|"
+    r"definitely\s+prov(?:e|es|ed)|unequivocally\s+prov(?:e|es|ed)|inevitably)\b", re.I)
+_EN_FOLD_INCREASE_RE = re.compile(
+    r"\b(?:increas(?:ed?|ing)|enhanc(?:ed?|ing)|improv(?:ed?|ing)|ris(?:e|es|en|ing)|grew|grow(?:s|ing)?)\b"
+    r"[^.;]{0,45}?\b(\d+(?:\.\d+)?)\s*-\s*fold\b", re.I)
 _EN_CELL_NEG_RE = re.compile(r"\b(?:no|not|without|none|zero)\b|-free\b", re.I)
 _ZH_CELL_NEG_RE = re.compile(r"[无不免零未非没]")
+
+
+def _respectively_order_issue(src, tgt):
+    """Check whether a sentence with 'respectively' reversed the order of its paired numbers."""
+    if not re.search(r"\brespectively\b", src, re.I):
+        return None
+    nums = []
+    for m in re.finditer(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)(?![A-Za-z0-9.])", src):
+        n = m.group(1)
+        if n not in nums:
+            nums.append(n)
+    if len(nums) < 2:
+        return None
+    # Check the last 2 distinct numeric tokens right before 'respectively' (the paired values).
+    pos = [(n, tgt.find(n)) for n in nums[-2:]]
+    if pos[0][1] >= 0 and pos[1][1] >= 0 and pos[0][1] > pos[1][1]:
+        return {"kind": "logic", "raw": "%s / %s" % (pos[0][0], pos[1][0]), "level": "warn",
+                "cue": "respectively",
+                "message": "含 respectively 的句子中数字 %s 与 %s 的顺序在译文中倒置，请核对分别对应关系"
+                           % (pos[0][0], pos[1][0])}
+    return None
 
 
 def _table_cell_negation_findings(source, target, zh_to_en):
@@ -1649,6 +1711,22 @@ def negation_findings(source_text, target_text, target_lang="zh"):
                 seen.add((name, raw))
                 findings.append({"kind": "logic", "raw": raw, "level": "warn", "cue": name,
                                  "message": "原文的%s表达在译文中没有找到常见的对应说法" % CUE_LABEL.get(name, name)})
+            # ZH->EN double-negation polarity flip check (e.g. "无法排除" -> "rules out").
+            zdn = _ZH_DOUBLE_NEG_SRC_RE.findall(src)
+            if zdn and _EN_DOUBLE_NEG_FLIP_RE.search(tgt_low) and not _EN_NEG_BEFORE_RE.search(tgt_low):
+                raw = "/".join(sorted(set(zdn)))[:60]
+                if ("double_negation", raw) not in seen:
+                    seen.add(("double_negation", raw))
+                    findings.append({"kind": "logic", "raw": raw, "level": "warn", "cue": "double_negation",
+                                     "message": "原文含双重否定（%s），英文译文疑似将极性翻转为肯定排除" % raw})
+            # ZH->EN hedge inflation check (e.g. "可能/提示" -> "conclusively proves").
+            zt = _ZH_TENTATIVE_SRC_RE.findall(src)
+            if zt and not _ZH_STRONG_SRC_RE.search(src) and _EN_INFLATE_CERT_RE.search(tgt_low):
+                raw = "/".join(sorted(set(zt)))[:60]
+                if ("hedge_inflation", raw) not in seen:
+                    seen.add(("hedge_inflation", raw))
+                    findings.append({"kind": "logic", "raw": raw, "level": "warn", "cue": "hedge_inflation",
+                                     "message": "原文为推测/缓和表述（%s），英文译文出现强断言词，请确认是否拔高论断强度" % raw})
         else:
             low = src.lower()
             for pattern, zh, name in NEGATION_CUES:
@@ -1677,6 +1755,20 @@ def negation_findings(source_text, target_text, target_lang="zh"):
                     seen.add(("double_negation", raw))
                     findings.append({"kind": "logic", "raw": raw, "level": "warn", "cue": "double_negation",
                                      "message": "原文含双重否定（%s），译文疑似将极性翻转为相反结论" % raw})
+            # Fold-change wording ambiguity ("increased by 1.8-fold" -> ambiguous "提高了 1.8 倍").
+            for fm in _EN_FOLD_INCREASE_RE.finditer(src):
+                num_s = fm.group(1)
+                if re.search(r"(?:提高|增加|增强|提升|放大|增长)了?\s*(?:约\s*)?" + re.escape(num_s) + r"\s*倍", tgt) and \
+                        not re.search(r"(?:提高至|增至|提升至|放大至|达到|为原来的|约)\s*" + re.escape(num_s) + r"\s*倍", tgt):
+                    if ("fold_change", num_s) not in seen:
+                        seen.add(("fold_change", num_s))
+                        findings.append({"kind": "logic", "raw": num_s + "-fold", "level": "warn", "cue": "fold_change",
+                                         "message": "原文“%s-fold”译为“提高/增加 %s 倍”易生歧义（+N倍 vs 至N倍），建议改作“提高至 %s 倍”或“为原来的 %s 倍”"
+                                                    % (num_s, num_s, num_s, num_s)})
+            resp_issue = _respectively_order_issue(src, tgt)
+            if resp_issue and ("respectively_order", resp_issue["raw"]) not in seen:
+                seen.add(("respectively_order", resp_issue["raw"]))
+                findings.append(resp_issue)
     return findings
 
 
@@ -2037,3 +2129,39 @@ def review_list(report, limit=60, ranked=False):
     if ranked:
         entries.sort(key=lambda entry: entry["rank"])
     return entries[:limit]
+
+
+_HIGH_RISK_CUE_RE = re.compile(
+    r"\b(?:respectively|fold|unless|only|not|never|cannot|without|at\s+least|at\s+most|"
+    r"approximately|about|former|latter|whereas|however|despite)\b|"
+    r"分别|无法排除|不能排除|至少|至多|不超过|前者|后者|然而|尽管", re.I)
+
+
+def high_risk_paragraphs(segments, report, limit=3):
+    """Select up to `limit` translated paragraphs with highest factual/logic risk for blind back-translation."""
+    by_id = {s["id"]: s for s in segments}
+    scored = []
+    for r in report.get("results") or []:
+        if r.get("state") in ("missing", "verbatim"):
+            continue
+        seg = by_id.get(r["id"])
+        if not seg or seg.get("kind") not in ("paragraph", "table", "caption"):
+            continue
+        prot = (r.get("protected") or {}).get("total") or 0
+        cues = len(_HIGH_RISK_CUE_RE.findall(seg.get("text") or ""))
+        warns = sum(1 for i in r.get("issues") or [] if i.get("level") == "warn" and not i.get("acknowledged"))
+        abstract_bonus = 4 if seg.get("role") == "abstract" else 0
+        score = prot + 2 * cues + 3 * warns + abstract_bonus
+        if score >= 5:
+            reasons = []
+            if seg.get("role") == "abstract":
+                reasons.append("摘要")
+            if prot:
+                reasons.append("保留项 %d" % prot)
+            if cues:
+                reasons.append("逻辑/倍比词 %d" % cues)
+            if warns:
+                reasons.append("提示 %d" % warns)
+            scored.append((score, r["id"], "、".join(reasons)))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return [{"id": sid, "score": sc, "reason": reason} for sc, sid, reason in scored[:limit]]

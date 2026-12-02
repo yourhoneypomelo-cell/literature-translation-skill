@@ -635,6 +635,62 @@ class TranslationFiles(unittest.TestCase):
         self.assertFalse(lt_text.ends_sentence("For example, e.g.,"))
         self.assertTrue(lt_text.ends_sentence("Previous work studied this.\u00b2,\u00b3"))
 
+    def test_v160_zh_to_en_units_polarity_and_en_to_zh_fold_respectively_and_top3(self):
+        # Package 11: ZH->EN Chinese prose unit extraction and symbol mismatch detection
+        s_nm = "该薄膜厚度约为 15 纳米，带隙为 0.13 电子伏，在 300 开尔文下测试。"
+        t_nm_ok = "The film thickness is about 15 nm with a band gap of 0.13 eV tested at 300 K."
+        t_nm_bad = "The film thickness is about 15 μm with a band gap of 0.13 meV tested at 300 °C."
+        self.assertEqual(invariants.compare(invariants.extract(s_nm), t_nm_ok, (), s_nm, ()), [])
+        f_bad = invariants.compare(invariants.extract(s_nm), t_nm_bad, (), s_nm, ())
+        unit_msgs = [x["message"] for x in f_bad if x["kind"] == "unit"]
+        self.assertGreaterEqual(len(unit_msgs), 3, f_bad)
+
+        # Package 11: ZH->EN double-negation flip and hedge inflation
+        f_dn = invariants.negation_findings(
+            "我们无法排除界面电荷转移效应。", "We completely rule out interfacial charge transfer.", "en")
+        self.assertTrue(any(x.get("cue") == "double_negation" for x in f_dn), f_dn)
+        self.assertEqual(invariants.negation_findings(
+            "我们无法排除界面电荷转移效应。", "We cannot rule out interfacial charge transfer.", "en"), [])
+
+        f_hi = invariants.negation_findings(
+            "这些结果可能提示存在弱耦合。", "These results conclusively prove strong coupling.", "en")
+        self.assertTrue(any(x.get("cue") == "hedge_inflation" for x in f_hi), f_hi)
+        self.assertEqual(invariants.negation_findings(
+            "这些结果可能提示存在弱耦合。", "These results may suggest weak coupling.", "en"), [])
+
+        # Package 4: EN->ZH fold-change ambiguity ('increased by 1.8-fold' -> '提高了 1.8 倍')
+        f_fold_bad = invariants.negation_findings(
+            "The sensitivity increased by 1.8-fold after coating.",
+            "涂覆后灵敏度提高了 1.8 倍。", "zh")
+        self.assertTrue(any(x.get("cue") == "fold_change" for x in f_fold_bad), f_fold_bad)
+        self.assertEqual(invariants.negation_findings(
+            "The sensitivity increased by 1.8-fold after coating.",
+            "涂覆后灵敏度提高至 1.8 倍。", "zh"), [])
+
+        # Package 4: EN->ZH 'respectively' reversed numeric order
+        f_resp_bad = invariants.negation_findings(
+            "Methanol and acetone achieved sensitivities of 12.5% and 84.3%, respectively.",
+            "甲醇和丙酮的灵敏度分别为 84.3% 和 12.5%。", "zh")
+        self.assertTrue(any(x.get("cue") == "respectively" and "顺序" in x.get("message", "") for x in f_resp_bad), f_resp_bad)
+        self.assertEqual(invariants.negation_findings(
+            "Methanol and acetone achieved sensitivities of 12.5% and 84.3%, respectively.",
+            "甲醇和丙酮的灵敏度分别为 12.5% 和 84.3%。", "zh"), [])
+
+        # Top-3 high-risk paragraph picker for blind back-translation
+        segs = [
+            {"id": "P001", "kind": "title", "section": "", "text": "Short Title", "protected": [], "flags": []},
+            {"id": "P002", "kind": "paragraph", "section": "Abstract", "text": "We cannot rule out 1.8-fold gains of 12.5% and 84.3%, respectively.",
+             "protected": ["1.8", "12.5%", "84.3%"], "flags": ["ocr_damaged"]},
+            {"id": "P003", "kind": "paragraph", "section": "1 Intro", "text": "Simple background sentence.", "protected": [], "flags": []},
+        ]
+        rep = {"results": [
+            {"id": "P001", "state": "ok", "issues": []},
+            {"id": "P002", "state": "ok", "issues": [{"level": "warn", "kind": "logic", "message": "w"}]},
+            {"id": "P003", "state": "ok", "issues": []},
+        ]}
+        top = verify.high_risk_paragraphs(segs, rep, 3)
+        self.assertTrue(top and top[0]["id"] == "P002", top)
+
 
 if __name__ == "__main__":
     unittest.main()

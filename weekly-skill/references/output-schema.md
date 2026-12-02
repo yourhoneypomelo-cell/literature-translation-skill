@@ -93,9 +93,7 @@ Agent 在 `extra_fields.json` 中给出的契约之外的字段也写在顶层�
 
 三点约定：
 
-- **只说“结果”的名字最后才匹配**。`result`、`answer` 这类名字本身不说明要哪一部分，所以先看说明文字：
-  说明里写了“双语对照”就给段落对列表，写了“译文”就给全文译文，都没写才给上表最后一行的主结果。
-  主结果的类型为字符串时给双语对照文本，为数组时给段落对列表。
+- **只说“结果”的名字最后才匹配，且问答型 `answer` 不被译文劫持**。`result`、`output` 等通用名字先看说明文字：说明里写了“双语对照”就给段落对列表，写了“译文”就给全文译文，都没写才给上表最后一行的主结果。主结果的类型为字符串时给双语对照文本，为数组时给段落对列表。**当 `answer`（或 `final_answer`/`回答`）的说明文字包含问答线索（如“回答”“问题”“question”“explain”），或同一契约中已经存在独立的主译文/双语字段（如 `result`/`translation`/`bilingual`）时，脚本不把 `main_result` 填入 `answer`，而是将其留给 Agent 在 `extra_fields.json` 中结合原文页码与段号作答**。
 - **需要读懂论文才能写的字段留给 Agent**。名字以 `summary`、`abstract`、`conclusion`、`findings`、
   `recommendation`、`score`、`rating`、`count`、摘要、总结、结论、评分结尾的字段，脚本不填
   （上表列出的 `verification_summary`、`check_summary`、`run_summary` 除外）。
@@ -227,15 +225,18 @@ Agent 在 `extra_fields.json` 中给出的契约之外的字段也写在顶层�
                    {"time": "04:45:39", "elapsed_s": null, "action": "revision", "detail": "fix_01.txt 重写了 P005 的译文"}]
 ```
 
-| `uncertainty[].type` | 来源 |
-| --- | --- |
-| `translator` | Agent 写的 `@@uncertain` |
-| `skipped` | Agent 写的 `@@skip` |
-| `extraction` | 抽取阶段的限制：OCR、无文字层、公式与表格保留原文、乱码 |
-| `convention` | 按惯例保留原文的内容，如参考文献 |
-| `unresolved_check` | 未解决的核验错误 |
-| `unfilled_contract` | 输出契约中有必填字段尚未由 Agent 在 `extra_fields.json` 补齐（此时 `status` 自动保持 `partial`） |
-| `material_conflict` | `case.json` 中的语种等元数据标签与实际原文内容存在直接冲突 |
+| `uncertainty[].type` | `category`（五类规范分类） | 来源 |
+| --- | --- | --- |
+| `translator` | `conflict_needs_confirmation`（OCR 语境为 `ocr_uncertain`） | Agent 写的 `@@uncertain` |
+| `skipped` | `missing_material` | Agent 写的 `@@skip` |
+| `extraction` | `ocr_uncertain`（OCR/乱码/截断）或 `missing_material`（图片表格/越界范围）或 `run_failure`（工具缺失） | 抽取阶段的限制：OCR 残损、页尾截断、无文字层、公式与密集数值表保留原文、疑似纯图片表格、页码/章节越界 |
+| `convention` | `missing_material` | 按惯例保留原文的内容，如参考文献 |
+| `unresolved_check` | `conflict_needs_confirmation` | 未解决的核验错误 |
+| `unfilled_contract` | `missing_material` | 输出契约中有必填字段尚未由 Agent 在 `extra_fields.json` 补齐（此时 `status` 自动保持 `partial`） |
+| `material_conflict` | `conflict_needs_confirmation` | `case.json` 中的语种等元数据标签与实际原文内容存在直接冲突 |
+| `cannot_judge` / `run_failure` | `cannot_judge` / `run_failure` | 无法读取有效正文或执行阶段异常兜底（如 `finalize --salvage`） |
+
+> 注：每条 `uncertainty` 均同时保留原有 `type` 与新增的五类规范 `category`（`missing_material`、`conflict_needs_confirmation`、`cannot_judge`、`run_failure`、`ocr_uncertain`）。当扫描件存在 `ocr_damaged` / `ends_mid_sentence` 或指定 `scope` 页码/章节越界时，`status` 自动保持 `partial` 并在 `limits` 中列出具体原因。
 
 | `change_records[].action` | 含义 |
 | --- | --- |

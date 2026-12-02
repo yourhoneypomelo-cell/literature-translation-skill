@@ -391,6 +391,31 @@ class RealSkillFolder(unittest.TestCase):
         # Real Skill folder passes Linux-Harbor LC_ALL=C / no-fitz smoke test
         self.assertEqual(checker.run_harbor_smoke(helpers.SKILL_DIR), [])
 
+    def test_v160_package10_guide_doc_completeness_and_16_questions(self):
+        # Package 10: automated audit of every guide-required document & section, plus 16-question sync.
+        def _read(rel):
+            with open(os.path.join(helpers.SKILL_DIR, *rel.split("/")), encoding="utf-8") as fh:
+                return fh.read()
+
+        readme = _read("README.md")
+        for heading in ("## 快速开始", "## 依赖与安装", "## 输入要求", "## 与已有翻译方案的价值边界", "## 输出", "## 适用场景与限制"):
+            self.assertIn(heading, readme, heading)
+        skill_md = _read("SKILL.md")
+        self.assertIn("finalize --salvage", skill_md)
+        self.assertIn("1.6.0", skill_md)
+        out_schema = _read("references/output-schema.md")
+        for cat in ("missing_material", "conflict_needs_confirmation", "cannot_judge", "run_failure", "ocr_uncertain"):
+            self.assertIn(cat, out_schema, cat)
+        qset = _read("eval/question-set.md")
+        self.assertIn("十六道题", qset)
+        self.assertNotIn("十四道题", qset)
+        sheet = _read("eval/scoring-sheet.txt")
+        expected_qids = [f"A{i}" for i in range(1, 6)] + [f"B{i}" for i in range(1, 4)] + \
+                        [f"C{i}" for i in range(1, 5)] + [f"D{i}" for i in range(1, 5)]
+        for qid in expected_qids:
+            self.assertIn(f"| {qid} |", qset, qid)
+            self.assertIn(f"{qid}\t", sheet, qid)
+
 
 if __name__ == "__main__":
     unittest.main()

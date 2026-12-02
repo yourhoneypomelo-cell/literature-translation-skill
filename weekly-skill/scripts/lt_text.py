@@ -5,7 +5,7 @@ Only the Python standard library is required.
 import math
 import re
 
-__version__ = "1.5.0"
+__version__ = "1.6.0"
 SKILL_NAME = "weekly-skill"
 
 

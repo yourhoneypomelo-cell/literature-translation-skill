@@ -26,7 +26,7 @@
 | 限制 | 表现 | 应对 |
 | --- | --- | --- |
 | 行间公式 | PDF 抽取丢失上下标和分式的排版，公式文字可能错位 | 公式不翻译、原样保留并注明；以原件为准 |
-| PDF 表格 | 表体成为零散文字，行列结构丢失 | 默认保留原文；需要时 `scope --add-kinds table` |
+| PDF 表格 | 含文字表头或紧凑文字内容的表格默认纳入翻译；密集数值矩阵表体保留原文 | 需要全部表格时可 `scope --add-kinds table`（若 `task.md` 明确要求，自动开启） |
 | 图内文字 | 依靠题注附近的小字号文字判断，可能把图旁的短段落误判为图内文字 | 误判的段可用 `scope --include 段号` 纳入翻译 |
 | 版式复杂的页面 | 三栏、侧栏、图文环绕时阅读顺序可能出错 | 检查 `source.md`；用 `@@uncertain` 指出 |
 | 没有坐标的抽取方式 | 标题、题注识别变弱，页眉可能混入正文 | 安装 PyMuPDF 或 poppler |
@@ -92,6 +92,7 @@ python -B -m unittest discover -s tests -t .
 | 1.3.0 | 契约驱动诚实状态（必填契约字段未填时自动降为 `partial` 而非 `success`）；含文字表头的轻量 PDF 表格默认纳入翻译并如实统计可译/保留数；`scope` 自动按新范围重筛未编辑术语表；新增疑似已有译稿识别、源语种标签冲突检测、每段非空译法依据 `basis`、`environment/resources.yaml` 工具路径回退发现与指代/对照关系提示词 |
 | 1.4.0 | 双向数字量级词绑定（拦截 `150万→150` 与 `1.5 million→1.5`）；`case.json` 内嵌段落数组与无空格中文全文发现；修复 `_NUMBER_RE` 回溯截断（消除 `Chen 等, 2025c` 误报 `202`）；修复自定义 `*_note` 字段被 `translation` 说明劫持；`extra_fields.json` 中的 `uncertainty` 自动合并而非覆盖脚本检测项，并在 `finalize` 直接输出可照抄模板；修复旋转 PDF 表头按纵坐标错序及表格行粘连问题（按左到右恢复真实列序并分清各行）；新增 1:1 句级数值对调、表头 `No/-free` 极性、推测拔高与双重否定极性核验，以及 `SKILL.md` 阶段预算与交付校验门 |
 | 1.5.0 | 无 PyMuPDF 时 `pdftotext-bbox` 45° 旋转表头与勾叉矩阵重构、子图与图内文字聚类抑制、非第 1 页切片标题防误判；QA 契约字段（`issues`/`revision_items`）防劫持与独立 `tables` 供给；外部 `.csv`/`.tsv` 术语表按表头解析 `avoid` 列及 `terms.*` 自动发现；`SKILL.md` 顶刊学术文体消歧与修订零虚报准则 |
+| 1.6.0 | 中文 PDF 第 1 页防误判前置信息、Poppler 中文字距与 IEEE 小型大写字母修复；IEEE 罗马数字与字母小节标题（`II.`/`A.`）及紧凑文字表格默认翻译；OCR 无坐标场景前置信息剥离、残损指数/单位（`ocr_damaged`）与页尾截断（`ends_mid_sentence`）阻塞 `partial` 诚实降级及 `scope` 越界/纯图片表格检测；QA `answer` 字段防被主译文劫持；五类规范 `uncertainty[].category`；中译英中文单位（`ZH_UNITS_MAP`）与双向双重否定/推测拔高、`N-fold` 倍数歧义及 `respectively` 数值顺序核验；Top-3 高风险段盲回译提示、末批直通 `check` 与 `check` 提前提示 `extra_fields.json`（省 2–4 次请求）以及紧急兜底 `finalize --salvage` |
 
 ## 许可
 

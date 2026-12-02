@@ -150,7 +150,8 @@ def cpu_load():
 
 def main():
     parser = argparse.ArgumentParser(description="Run one agent trial on the local DeepSeek Harness.")
-    parser.add_argument("--case", required=True, help="folder name under ops/trial_cases")
+    parser.add_argument("--case", help="folder name under ops/trial_cases (or label when --case-dir is given)")
+    parser.add_argument("--case-dir", help="explicit folder containing case.json, task.md and input materials")
     parser.add_argument("--arm", required=True, choices=["skill", "baseline"])
     parser.add_argument("--name", help="run name, default <case>-<arm>")
     parser.add_argument("--max-seconds", type=int, default=900)
@@ -189,13 +190,27 @@ def main():
             print("run_trial: environment variable %s is not set" % args.api_key_env)
             return 2
     runs = os.path.abspath(args.records) if args.records else RUNS
-    name = args.name or "%s-%s" % (args.case, args.arm)
-    case_dir = os.path.join(CASES, args.case)
-    if not os.path.isfile(os.path.join(case_dir, "meta.json")):
-        print("run_trial: no case %s under ops/trial_cases" % args.case)
+    if args.case_dir:
+        case_dir = os.path.abspath(args.case_dir)
+        if not os.path.isdir(case_dir) or not os.path.isfile(os.path.join(case_dir, "case.json")):
+            print("run_trial: --case-dir %s must contain case.json" % case_dir)
+            return 2
+        parent_name = os.path.basename(os.path.dirname(case_dir))
+        base_name = os.path.basename(case_dir)
+        case_label = args.case or (parent_name if base_name.lower() == "case" else base_name)
+        meta = {"title": case_label, "raw_dir": True}
+    elif args.case:
+        case_label = args.case
+        case_dir = os.path.join(CASES, args.case)
+        if not os.path.isfile(os.path.join(case_dir, "meta.json")):
+            print("run_trial: no case %s under ops/trial_cases" % args.case)
+            return 2
+        with open(os.path.join(case_dir, "meta.json"), encoding="utf-8") as handle:
+            meta = json.load(handle)
+    else:
+        print("run_trial: specify either --case or --case-dir")
         return 2
-    with open(os.path.join(case_dir, "meta.json"), encoding="utf-8") as handle:
-        meta = json.load(handle)
+    name = args.name or "%s-%s" % (case_label, args.arm)
 
     limit = floor() if args.provider == "deepseek" else None
     before = balance() if args.provider == "deepseek" else None
@@ -220,9 +235,15 @@ def main():
         os.makedirs(folder)
     for folder in ("agents-home", "bin", "sessions", "tmp"):
         os.makedirs(os.path.join(harness, folder))
-    for material in meta["materials"]:
-        shutil.copy2(os.path.join(case_dir, material), os.path.join(paths["input"], material))
-    shutil.copy2(os.path.join(ROOT, meta["paper"]), os.path.join(paths["input"], "paper.pdf"))
+    if meta.get("raw_dir"):
+        for entry in sorted(os.listdir(case_dir)):
+            src = os.path.join(case_dir, entry)
+            if os.path.isfile(src) and entry != "meta.json":
+                shutil.copy2(src, os.path.join(paths["input"], entry))
+    else:
+        for material in meta["materials"]:
+            shutil.copy2(os.path.join(case_dir, material), os.path.join(paths["input"], material))
+        shutil.copy2(os.path.join(ROOT, meta["paper"]), os.path.join(paths["input"], "paper.pdf"))
     if args.arm == "skill":
         shutil.copytree(skill, os.path.join(paths["skills"], "weekly-skill"),
                         ignore=shutil.ignore_patterns("__pycache__"))
@@ -280,7 +301,7 @@ def main():
     prompt = (args.prompt or PROMPT).format(**paths)
     fingerprint, skill_files = skill_fingerprint(skill)
     record = {
-        "name": name, "case": args.case, "arm": args.arm, "case_title": meta.get("title"),
+        "name": name, "case": case_label, "arm": args.arm, "case_title": meta.get("title"),
         "provider": args.provider, "model": model_name,
         "prompt": prompt, "limits": {"seconds": args.max_seconds, "requests": args.max_requests,
                                      "tokens_per_response": args.max_tokens},

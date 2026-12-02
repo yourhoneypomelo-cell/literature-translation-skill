@@ -52,7 +52,7 @@ python3 scripts/lt.py finalize $D
 ### prepare（节选）
 
 ```text
-[lt 1.3.0] prepare 完成，用时 0.3 秒。⏱ 已用时约 40 秒 / 预算 900 秒。
+[lt 1.6.0] prepare 完成，用时 0.3 秒。⏱ 已用时约 40 秒 / 预算 900 秒。
 案例：case_id = demo-translation-example（来源：case.json 字段 case_id）
 输出契约（8 个字段，位置 $.output_contract）：
   - translation [string] → 脚本自动填充（translation）
@@ -140,7 +140,7 @@ result.json 已由脚本生成并校验（JSON 合法、case_id 与契约字段�
                      {"action": "glossary_lock", "detail": "锁定术语 5 条"},
                      {"action": "check", "detail": "第 1 轮核验：错误 0 处，待人工确认 0 处"},
                      {"action": "finalize", "detail": "组装最终结果"}],
-  "skill_output": {"skill": {"name": "weekly-skill", "version": "1.3.0"}, "metrics": {"…": "…"},
+  "skill_output": {"skill": {"name": "weekly-skill", "version": "1.6.0"}, "metrics": {"…": "…"},
                    "files": ["/tmp/lt_demo/out/result.json"],
                    "reports": ["/tmp/lt_demo/work/reports/bilingual.md", "…"]}
 }

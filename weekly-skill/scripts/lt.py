@@ -247,9 +247,44 @@ def extraction_notes(state, segments):
     for item in segments:
         by_kind[item["kind"]] = by_kind.get(item["kind"], 0) + 1
     if source.get("ocr"):
+        ocr_damaged = [s["id"] for s in segments if "ocr_damaged" in s.get("flags", []) or "garbled" in s.get("flags", [])]
+        mid_cut = [s["id"] for s in segments if "ends_mid_sentence" in s.get("flags", [])]
         text = "原文文字由 OCR 识别得到（%s），可能含识别错误，译文应对照原件抽查。" % source.get("method")
-        limits.append({"text": text, "blocking": False})
-        uncertainty.append({"id": None, "type": "extraction", "text": text})
+        if ocr_damaged or mid_cut:
+            extra_bits = []
+            if ocr_damaged:
+                extra_bits.append("疑似 OCR 损坏段落 %s" % "、".join(ocr_damaged[:10]))
+            if mid_cut:
+                extra_bits.append("页尾截断未完段落 %s" % "、".join(mid_cut[:6]))
+            text += "检测到 " + "；".join(extra_bits) + "，不可视作无损终稿，状态如实标为部分完成。"
+            limits.append({"text": text, "blocking": True, "category": "ocr_uncertain"})
+        else:
+            limits.append({"text": text, "blocking": False, "category": "ocr_uncertain"})
+        uncertainty.append({"id": None, "type": "extraction", "category": "ocr_uncertain", "text": text})
+    else:
+        mid_cut = [s["id"] for s in segments if "ends_mid_sentence" in s.get("flags", [])]
+        if mid_cut:
+            text = "以下段落结尾未见句末标点，疑似在页尾或原文边界截断，请勿凭常识补写：%s。" % "、".join(mid_cut[:6])
+            limits.append({"text": text, "blocking": False, "category": "missing_material"})
+            uncertainty.append({"id": mid_cut[0] if len(mid_cut) == 1 else None, "type": "extraction",
+                                "category": "missing_material", "text": text})
+    if source.get("type") == "pdf":
+        table_pages = {s.get("page") for s in segments if s["kind"] == "table" and s.get("page")}
+        img_table_pages = sorted({
+            s.get("page") for s in segments
+            if s["kind"] == "caption" and s.get("page") and re.match(r"^\s*(?:table|tab\.|\u8868)\b", s["text"], re.I)
+            and s.get("page") not in table_pages
+        })
+        if img_table_pages:
+            text = "第 %s 页含表格题注但未抽取出表体文字（可能为图片型表格），表内数据请以原 PDF 对应页为准。" % \
+                ",".join(str(p) for p in img_table_pages[:12])
+            limits.append({"text": text, "blocking": False, "category": "missing_material"})
+            uncertainty.append({"id": None, "type": "extraction", "category": "missing_material", "text": text})
+    for slimit in state.get("scope_limits") or []:
+        limits.append({"text": slimit["text"], "blocking": bool(slimit.get("blocking", True)),
+                       "category": slimit.get("category", "missing_material")})
+        uncertainty.append({"id": None, "type": "missing_material",
+                            "category": slimit.get("category", "missing_material"), "text": slimit["text"]})
     if source.get("ocr_pending"):
         text = "OCR 因单次时限未完成，尚未识别的页：%s。" % source["ocr_pending"]
         limits.append({"text": text, "blocking": True})
@@ -591,6 +626,19 @@ def cmd_prepare(args):
         if target_lang == source_lang:
             source_lang = "zh" if target_lang == "en" else "en"
         segments, dropped, stats = segment.build_segments(ir, target_lang)
+        # When task.md explicitly mandates translating tables (headers & cells), enable remaining verbatim tables.
+        if task_text and re.search(
+            r"(?:表格|表头与单元格|表体)[^\n。；]{0,16}(?:翻译|译成|译为)|(?:翻译|译成|translate)[^\n。；]{0,16}(?:表格|tables?)",
+            task_text, re.I,
+        ):
+            enabled_tables = 0
+            for seg in segments:
+                if seg["kind"] == "table" and not seg.get("translate"):
+                    seg["translate"] = True
+                    seg["why_not"] = None
+                    enabled_tables += 1
+            if enabled_tables:
+                state["notes"].append("任务说明明确要求翻译表格，已自动将 %d 个表格纳入可译范围。" % enabled_tables)
         state["source_lang"] = source_lang
         state["target_lang"] = target_lang
         state["target_reason"] = target_reason
@@ -745,10 +793,12 @@ def cmd_prepare(args):
         sum(1 for c in candidates if c.get("suggest"))))
     if candidates:
         shown = []
-        for c in candidates[:24]:
+        for c in candidates[:35]:
             tag = "→%s" % c["suggest"] if c.get("suggest") else ""
             shown.append("%s(%d)%s" % (c["term"], c["count"], tag))
         out("  候选（出现次数）：" + " · ".join(shown))
+        if len(candidates) <= 35:
+            out("  （全部 %d 条候选已列齐，无需单独读取 glossary.txt，可直接用 write 工具重写 glossary.txt。）" % len(candidates))
     out("已保存部分结果：%s（状态：%s）" % (st.show(os.path.join(output_dir, "result.json")), canon["status"]["label"]))
     out("下一步：")
     out("  1) 若任务只要求翻译部分内容，先限定范围，例如：%s" % st.script_command("scope --pages 2-3"))
@@ -828,11 +878,21 @@ def cmd_scope(args):
             changed_kinds.append("-" + kind)
     chosen = None
     parts = []
+    scope_limits = []
+    page_count = int((state.get("source") or {}).get("pages") or 0)
     if args.all:
         chosen = None
         parts.append("全部可译段落")
     if args.pages:
         pages = extract.parse_page_spec(args.pages)
+        if page_count:
+            out_of_range = sorted(p for p in pages if p > page_count)
+            if out_of_range:
+                scope_limits.append({
+                    "text": "任务要求的第 %s 页超出原文总页数（共 %d 页），缺失页无法翻译，状态如实标为部分完成。" % (
+                        ",".join(str(p) for p in out_of_range[:20]), page_count),
+                    "blocking": True, "category": "missing_material",
+                })
         chosen = [s["id"] for s in segments if s.get("page") in pages or
                   (s.get("page") and s.get("page_end") and any(p in pages for p in
                                                                range(s["page"], s["page_end"] + 1)))]
@@ -878,6 +938,11 @@ def cmd_scope(args):
             elif item.get("role") and item["role"] in wanted and item["kind"] != "heading":
                 picked.append(item["id"])
         chosen = picked if chosen is None else [i for i in chosen if i in set(picked)]
+        if not picked:
+            scope_limits.append({
+                "text": "请求的章节范围（%s）在原文目录中未找到匹配项，请核对 source.md 或原文是否残缺。" % args.sections,
+                "blocking": True, "category": "missing_material",
+            })
         parts.append("章节 %s" % args.sections)
     if args.first:
         pool = [s["id"] for s in segments if s.get("translate") and (chosen is None or s["id"] in set(chosen))]
@@ -907,6 +972,7 @@ def cmd_scope(args):
         return 2
     if parts:
         state["scope"] = {"ids": chosen, "text": "；".join(parts)}
+        state["scope_limits"] = scope_limits
     if changed_kinds:
         state["scope"]["text"] = (state["scope"].get("text") or "") + "〔类型调整 " + " ".join(changed_kinds) + "〕"
     if args.batch_chars:
@@ -941,8 +1007,12 @@ def cmd_scope(args):
     st.save_state(state)
     scope = in_scope(state, segments)
     out("翻译范围已设为：%s" % state["scope"]["text"])
+    for slimit in state.get("scope_limits") or []:
+        out("  ! " + slimit["text"])
     if scope_refreshed_terms is not None:
         out("已按新范围重新筛选术语候选 %d 条并更新 %s。" % (scope_refreshed_terms, st.show(gpath)))
+        if scope_refreshed_terms <= 35:
+            out("  （全部 %d 条候选已写入 glossary.txt，可直接按需定译名并重写。）" % scope_refreshed_terms)
     out("共 %d 段、约 %d 字符，分 %d 批。%s" % (len(scope), sum(len(s["text"]) for s in scope), len(batches),
                                           time_advice(state)))
     if scope:
@@ -1020,6 +1090,11 @@ def batch_block(state, segments, batch, entries, translations, total):
             hints.append("接上方公式后续写")
         if "continues_into_formula" in item.get("flags", []):
             hints.append("句子在下方公式处继续")
+        if "ends_mid_sentence" in item.get("flags", []):
+            hints.append("页尾/段尾截断：切勿凭常识补写续文，保留截断处并写 @@uncertain")
+        if "ocr_damaged" in item.get("flags", []):
+            suspects = "、".join((item.get("ocr_suspects") or [])[:5])
+            hints.append("OCR 疑似残缺（%s）：无法辨认的指数/单位/符号请行内标注[无法辨认]并记 @@uncertain，切勿臆改变量名" % (suspects or "符号损坏"))
         if item["kind"] == "table":
             hints.append("表格：逐行翻译文字单元格，数字与单位原样，保持行列顺序与分隔符")
         header = "@@ %s 〔%s〕" % (item["id"], " ".join(meta))
@@ -1062,11 +1137,8 @@ def cmd_next(args):
         for line in verify.fix_list({"results": fresh}, 6):
             out("  " + line)
     state["reported"] = sorted(done | {r["id"] for r in report["results"] if r["state"] != "missing"})
-    pending = None
-    for batch in state["batches"]:
-        if any(sid not in translations for sid in batch["ids"]):
-            pending = batch
-            break
+    pending_batches = [b for b in state["batches"] if any(sid not in translations for sid in b["ids"])]
+    pending = pending_batches[0] if pending_batches else None
     st.save_state(state)
     if pending is None:
         out("全部 %d 批已译完。下一步运行：%s" % (len(state["batches"]), st.script_command("check")))
@@ -1076,7 +1148,10 @@ def cmd_next(args):
         return 0
     lines, target = batch_block(state, segments, pending, entries, translations, len(state["batches"]))
     out(*lines)
-    out("写完 %s 后运行：%s" % (st.show(target), st.script_command("next")))
+    if len(pending_batches) == 1:
+        out("这是最后一批。写完 %s 后直接运行：%s（无需再运行 next）" % (st.show(target), st.script_command("check")))
+    else:
+        out("写完 %s 后运行：%s" % (st.show(target), st.script_command("next")))
     out("（write 与这条命令可以放在同一轮回复里，先写后跑。原文若有乱码、残缺、破折号/引号异常或拿不准处，另起一行写 `@@uncertain 段号: 说明`。）")
     return 0
 
@@ -1197,6 +1272,27 @@ def cmd_check(args):
         for item in shown:
             out("  %s: %s" % (item["id"], "；".join(item["items"])))
         out("  确有问题的：把改正后的【整段译文】写入 %s。没有问题的不必处理，也不必写 @@ack。" % fix)
+    if rounds == 1 and not st.over_soft_budget(state):
+        top_risk = verify.high_risk_paragraphs(segments, report, 3)
+        if top_risk:
+            out("推荐做盲回译/语义精校的高风险段落（最多 3 段）：" +
+                "；".join("%s（%s）" % (item["id"], item["reason"]) for item in top_risk))
+    if contract:
+        unfilled_chk = [item["field"] for item in contract if item["filled_by"] == "nobody"]
+        unfilled_chk += [member for item in contract for member in item.get("missing", [])]
+        if unfilled_chk:
+            ef_path = st.show(os.path.join(state["work_dir"], "extra_fields.json"))
+            sample_obj = json.dumps({k: "<请按任务说明如实填写>" for k in unfilled_chk[:6]}, ensure_ascii=False, allow_nan=False)
+            out("★ 提前提醒：以下契约字段需要你填写，请在 finalize 前直接写入 %s（模板：%s；问答类字段须附原文页码、段号与简短引文，避免 finalize 后返工）：%s"
+                % (ef_path, sample_obj, "、".join(unfilled_chk)))
+        else:
+            for item in contract:
+                if item.get("filled_by") == "agent":
+                    val = result.get(item["field"])
+                    if isinstance(val, str) and len(val.strip()) > 10 and not re.search(
+                        r"p\.\s*\d|第\s*\d+\s*页|P\d{3}|段|摘要|图\s*\d|表\s*[I\d]|式\s*\(?\d|“|\"", val
+                    ):
+                        out("  ! 提醒：extra_fields.json 中的字段 \"%s\" 似乎未标明原文页码/段号或引文依据，建议补充以便复核。" % item["field"])
     if errors and can_fix:
         if rounds == 1:
             out("然后运行：%s（第 2 轮核验）" % st.script_command("check"))
@@ -1213,17 +1309,56 @@ def cmd_check(args):
 
 # --- finalize ------------------------------------------------------------------------------------
 
+def _salvage_write(work_dir, output_dir, input_dir, reason):
+    """Last-resort guaranteed-valid RFC-8259 result.json when normal finalize cannot load state or crashes."""
+    os.makedirs(output_dir, exist_ok=True)
+    case, case_path, _ = caselib.find_case(input_dir) if os.path.isdir(input_dir) else (None, None, [])
+    cid, _ = caselib.case_id(case, case_path)
+    raw_contract, _ = caselib.find_contract(case) if case else (None, None)
+    fields = caselib.parse_contract(raw_contract) if raw_contract else []
+    status_obj = {
+        "state": "partial", "label": "部分完成",
+        "reason": "紧急抢救保存（finalize --salvage）：%s" % reason,
+        "limits": [reason],
+        "handover": "请检查 %s 中的中间产物后继续完成翻译并重新运行 finalize。" % st.show(work_dir),
+    }
+    payload = {
+        "case_id": cid,
+        "status": "partial",
+        "status_detail": status_obj,
+        "sources": [],
+        "uncertainty": [{"id": None, "type": "run_failure", "category": "run_failure", "text": reason}],
+        "change_records": [{"action": "salvage", "detail": reason}],
+        "skill_output": {"skill": {"name": "weekly-skill", "version": __version__}, "salvage": True},
+    }
+    for f in fields:
+        name = f["name"]
+        if name not in payload:
+            payload[name] = assemble.status_word("partial", f) if assemble.provider_for(name, f.get("hint")) == "status" else None
+    result_path = os.path.join(output_dir, "result.json")
+    assemble.write_result(result_path, payload)
+    out("[lt] finalize --salvage 完成：已保底写入合法 JSON %s（status=partial）。" % st.show(result_path))
+    return 0
+
+
 def cmd_finalize(args):
-    state = need_state(args)
-    data = st.load_segments(state["work_dir"])
-    segments = data["segments"]
-    if segments:
-        lock_glossary(state, segments)
-    if getattr(args, "refuse", None):
-        state["refused"] = args.refuse
-    st.record(state, "finalize", "组装最终结果")
-    report, result, canon, contract, extra_problem = refresh(state, data, final=True)
-    st.save_state(state)
+    salvage = bool(getattr(args, "salvage", False))
+    try:
+        state = need_state(args)
+        data = st.load_segments(state["work_dir"])
+        segments = data["segments"]
+        if segments:
+            lock_glossary(state, segments)
+        if getattr(args, "refuse", None):
+            state["refused"] = args.refuse
+        st.record(state, "finalize", "组装最终结果" + ("（--salvage）" if salvage else ""))
+        report, result, canon, contract, extra_problem = refresh(state, data, final=True)
+        st.save_state(state)
+    except (Exception, SystemExit) as exc:  # noqa: BLE001
+        if not salvage:
+            raise
+        input_dir, work_dir, output_dir, _ = st.resolve_dirs(args, for_prepare=False)
+        return _salvage_write(work_dir, output_dir, input_dir, "%s: %s" % (type(exc).__name__, exc))
     status = canon["status"]
     out("[lt] finalize 完成。%s" % time_advice(state, is_finalize=True))
     out(canon["verification_text"])
@@ -1376,6 +1511,8 @@ def build_parser():
     common(p)
     p.add_argument("--refuse", metavar="REASON",
                    help="record that the task was declined, with the reason; the status becomes refused")
+    p.add_argument("--salvage", action="store_true",
+                   help="emergency fallback: write a valid partial result.json even if state or drafts are incomplete")
     p.set_defaults(func=cmd_finalize)
     p = sub.add_parser("import", help="take in an existing translation so that it can be checked")
     common(p)

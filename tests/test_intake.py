@@ -900,6 +900,106 @@ class PrepareCommand(unittest.TestCase):
         finally:
             extract.PDF_CHAIN = old_chain
 
+    def test_v160_cjk_pdf_page1_prose_and_caption_preserved_and_small_caps_repaired(self):
+        # Package 11: Chinese page-1 abstract/intro/body prose must NOT be wiped by _front_matter
+        # and Chinese body prose above a figure caption must NOT be swallowed by _floats.
+        ir_zh = {
+            "source_type": "pdf", "method": "pdftotext-bbox", "layout": True, "page_count": 1,
+            "blocks": [],
+            "pages": [{
+                "number": 1, "width": 595, "height": 842,
+                "blocks": [
+                    {"x0": 80, "y0": 50, "x1": 515, "y1": 74, "lines": [
+                        {"x0": 80, "y0": 50, "x1": 515, "y1": 74, "size": 16.0, "bold": True,
+                         "text": "面向高敏声表面波传感器的金属有机框架薄膜研究"}]},
+                    {"x0": 140, "y0": 82, "x1": 450, "y1": 96, "lines": [
+                        {"x0": 140, "y0": 82, "x1": 450, "y1": 96, "size": 10.0, "bold": False,
+                         "text": "张三1，李四1，王五2*"}]},
+                    {"x0": 110, "y0": 100, "x1": 485, "y1": 114, "lines": [
+                        {"x0": 110, "y0": 100, "x1": 485, "y1": 114, "size": 9.0, "bold": False,
+                         "text": "1. 北京化工大学材料科学与工程学院；zhang@example.edu.cn"}]},
+                    {"x0": 60, "y0": 130, "x1": 535, "y1": 175, "lines": [
+                        {"x0": 60, "y0": 130, "x1": 535, "y1": 144, "size": 10.0, "bold": False,
+                         "text": "摘要：本文构建了一种复合金属有机框架薄膜声表面波传感器，在 300 开尔文下实现 15 纳米级厚度可控生长。"},
+                        {"x0": 60, "y0": 148, "x1": 535, "y1": 162, "size": 10.0, "bold": False,
+                         "text": "实验结果表明该器件对挥发性有机物具有高灵敏度，且无法排除界面电荷转移带来的增强效应。"}]},
+                    {"x0": 60, "y0": 190, "x1": 220, "y1": 205, "lines": [
+                        {"x0": 60, "y0": 190, "x1": 220, "y1": 205, "size": 11.5, "bold": True,
+                         "text": "1 引言"}]},
+                    {"x0": 60, "y0": 212, "x1": 535, "y1": 244, "lines": [
+                        {"x0": 60, "y0": 212, "x1": 535, "y1": 226, "size": 10.0, "bold": False,
+                         "text": "声表面波传感器广泛应用于微量气体检测，在室温下可实现快速响应与低功耗连续监测 [1]。"}]},
+                    {"x0": 180, "y0": 260, "x1": 310, "y1": 270, "lines": [
+                        {"x0": 180, "y0": 260, "x1": 310, "y1": 270, "size": 8.0, "bold": False,
+                         "text": "200 nm  ZIF-8"}]},
+                    {"x0": 60, "y0": 280, "x1": 535, "y1": 294, "lines": [
+                        {"x0": 60, "y0": 280, "x1": 535, "y1": 294, "size": 9.0, "bold": False,
+                         "text": "图 1：复合薄膜的表面形貌扫描电镜照片。"}]},
+                ],
+            }],
+        }
+        segs, _, _ = segment.build_segments(ir_zh, "en")
+        by_kind = {}
+        for s in segs:
+            by_kind.setdefault(s["kind"], []).append(s)
+        self.assertEqual(len(by_kind.get("title", [])), 1)
+        self.assertGreaterEqual(len(by_kind.get("front_matter", [])), 2)
+        tr_texts = [s["text"] for s in segs if s["translate"]]
+        self.assertTrue(any("摘要：" in t for t in tr_texts), tr_texts)
+        self.assertTrue(any("1 引言" in t for t in tr_texts), tr_texts)
+        self.assertTrue(any("声表面波传感器广泛应用于微量气体检测" in t for t in tr_texts), tr_texts)
+        self.assertTrue(any("图 1：" in t for t in tr_texts), tr_texts)
+        # Small-caps IEEE heading repair & inter-CJK space cleanup helpers
+        self.assertEqual(extract._repair_small_caps("I. I NTRODUCTION"), "I. INTRODUCTION")
+        self.assertEqual(extract._repair_small_caps("A CKNOWLEDGMENT"), "ACKNOWLEDGMENT")
+
+    def test_v160_ieee_roman_headings_no_false_decimal_split_and_ocr_flags(self):
+        # Standalone heading detection: IEEE Roman + lettered subsections pass, wrapped prose decimal rejected.
+        self.assertTrue(extract._standalone_heading_line("II. METHODOLOGY"))
+        self.assertTrue(extract._standalone_heading_line("A. Device Fabrication"))
+        self.assertFalse(extract._standalone_heading_line("2.1. The ZIF-8@ZIF-67-coated device exhibited a"))
+        self.assertFalse(extract._standalone_heading_line("3.2. This approach improves sensitivity in"))
+
+        # Geometry-free OCR scan: recover title/front_matter, flag ocr_damaged & ends_mid_sentence.
+        ir_ocr = {
+            "source_type": "pdf", "method": "ocr-tesseract", "layout": False, "ocr": True, "page_count": 1,
+            "blocks": [
+                {"text": "Ferroelectric Properties of LiNbO3 Thin Films", "page": 1, "kind_hint": None},
+                {"text": "Alice Smith, Bob Jones, Carol Lee", "page": 1, "kind_hint": None},
+                {"text": "Department of Physics, Example University, alice@example.edu", "page": 1, "kind_hint": None},
+                {"text": "Abstract", "page": 1, "kind_hint": "heading"},
+                {"text": "We measure a leakage current of 4 x 10* A/cm2 at 5 pm thickness and 10° V/cm with polarization 71 uC/cm?.",
+                 "page": 1, "kind_hint": None},
+                {"text": "I. Introduction", "page": 1, "kind_hint": "heading"},
+                {"text": "Lithium niobate films are widely studied for integrated photonics because they combine strong electro-optic response with",
+                 "page": 1, "kind_hint": None},
+            ],
+            "pages": [],
+        }
+        segs, _, _ = segment.build_segments(ir_ocr, "zh")
+        self.assertEqual(segs[0]["kind"], "title")
+        self.assertEqual(segs[1]["kind"], "front_matter")
+        self.assertEqual(segs[2]["kind"], "front_matter")
+        self.assertFalse(segs[1]["translate"])
+        abs_seg = next(s for s in segs if "4 x 10*" in s["text"])
+        self.assertIn("ocr_damaged", abs_seg.get("flags", []))
+        self.assertTrue(abs_seg.get("ocr_suspects"))
+        last_seg = segs[-1]
+        self.assertIn("ends_mid_sentence", last_seg.get("flags", []))
+
+        # When local G1 unseen IEEE paper exists, verify all Roman headings, Eq. (3), and compact tables.
+        g1_pdf = os.path.join(helpers.ROOT, "ops", "gold", "G1-mof-saw", "case", "paper.pdf")
+        if os.path.isfile(g1_pdf) and helpers.HAVE_FITZ:
+            ir_g1 = extract.extract_document(g1_pdf)
+            g1_segs, _, _ = segment.build_segments(ir_g1, "zh")
+            headings = [s["text"] for s in g1_segs if s["kind"] == "heading"]
+            for wanted in ("II.", "III.", "IV."):
+                self.assertTrue(any(h.startswith(wanted) for h in headings), headings)
+            tables = [s for s in g1_segs if s["kind"] == "table"]
+            self.assertGreaterEqual(len(tables), 2)
+            self.assertTrue(all(t["translate"] for t in tables))
+            self.assertTrue(any(s["kind"] == "formula" and "(3)" in s["text"] for s in g1_segs))
+
 
 if __name__ == "__main__":
     unittest.main()

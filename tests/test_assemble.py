@@ -1144,6 +1144,91 @@ class UnrecognisedContract(unittest.TestCase):
         self.assertEqual(assemble._as_type("0.95", "number"), 0.95)
         self.assertEqual(assemble._as_type("21", "integer"), 21)
 
+    def test_v160_qa_answer_anti_hijack_uncertainty_categories_and_ocr_partial(self):
+        # Package 3: QA 'answer' with question prompt or string 'answer' paired with primary 'result'
+        # must NEVER be hijacked by main_result, while standalone untyped 'answer' still maps to main_result.
+        self.assertIsNone(assemble.provider_for("answer", "回答：文中报道的剩磁极化强度是多少？", has_primary=False, field_type="string"))
+        self.assertIsNone(assemble.provider_for("answer", "string", has_primary=True, field_type="string"))
+        self.assertEqual(assemble.provider_for("answer", "", has_primary=False, field_type="string"), "main_result")
+        self.assertEqual(assemble.provider_for("answer", "", has_primary=True, field_type="array"), "main_result")
+
+        # End-to-end contract with both result and QA answer + 5 canonical uncertainty categories.
+        case = {
+            "case_id": "v160-qa-01",
+            "target_language": "zh",
+            "output_contract": {
+                "case_id": "string",
+                "result": "string: 全文双语翻译",
+                "answer": "string: 回答：氧化石墨烯膜在 5 bar 下的 NaCl 截留率是多少？请附页码与段号依据。",
+                "status": "string",
+                "uncertainty": "array",
+            },
+        }
+        i, w, o = make_case("assemble-v160-qa", case=case)
+        rc_p, txt_p = run_lt(["prepare"], i, w, o)
+        self.assertEqual(rc_p, 0, txt_p)
+        self.assertIn("★ 需要你填写", txt_p)
+        self.assertIn("answer", txt_p)
+        # Last-batch shortcut hint on single-batch case
+        rc_n, txt_n = run_lt(["next"], i, w, o)
+        self.assertEqual(rc_n, 0, txt_n)
+        self.assertIn("这是最后一批", txt_n)
+        segs = read_json(os.path.join(w, "segments.json"))["segments"]
+        write(os.path.join(w, "tr", "batch_01.txt"), translation_file(helpers.translate_sample(segs)))
+        # Proactive check reminder for unfilled extra_fields.json + Top-3 high-risk picker
+        rc_c, txt_c = run_lt(["check"], i, w, o)
+        self.assertEqual(rc_c, 0, txt_c)
+        self.assertIn("提前提醒", txt_c)
+        self.assertIn("answer", txt_c)
+        # Without extra_fields.json, answer stays not_provided and status stays partial!
+        rc_f1, _ = run_lt(["finalize"], i, w, o)
+        self.assertEqual(rc_f1, 0)
+        res1 = read_json(os.path.join(o, "result.json"))
+        self.assertEqual(res1["status"], "partial")
+        self.assertEqual(res1["answer"]["status"], "not_provided")
+        allowed_cats = {"missing_material", "conflict_needs_confirmation", "cannot_judge", "run_failure", "ocr_uncertain"}
+        self.assertTrue(res1["uncertainty"])
+        for u in res1["uncertainty"]:
+            self.assertIn(u.get("category"), allowed_cats, u)
+        # Fill answer in extra_fields.json -> recovers to success!
+        write(os.path.join(w, "extra_fields.json"), json.dumps(
+            {"answer": "5 bar 下对 NaCl 的截留率为 97.3%（见 P003，原文：reject 97.3% of NaCl at 5 bar）。"},
+            ensure_ascii=False))
+        rc_f2, _ = run_lt(["finalize"], i, w, o)
+        self.assertEqual(rc_f2, 0)
+        res2 = read_json(os.path.join(o, "result.json"))
+        self.assertEqual(res2["status"], "success")
+        self.assertIn("97.3%", res2["answer"])
+
+    def test_v160_scope_out_of_range_and_finalize_salvage(self):
+        # Out-of-range --pages records blocking scope_limits -> status=partial with missing_material
+        i, w, o = make_case("assemble-v160-bounds")
+        self.assertEqual(run_lt(["prepare"], i, w, o)[0], 0)
+        rc_s, txt_s = run_lt(["scope", "--sections", "NonExistentSection99"], i, w, o)
+        self.assertEqual(rc_s, 0, txt_s)
+        self.assertIn("未找到匹配项", txt_s)
+        res_s = read_json(os.path.join(o, "result.json"))
+        self.assertEqual(res_s["status"], "partial")
+        self.assertTrue(any(u.get("category") == "missing_material" for u in res_s["uncertainty"]))
+
+        # Package 1: finalize --salvage succeeds even when work_dir has NO state.json!
+        base = helpers.scratch("assemble-v160-salvage")
+        in_dir = os.path.join(base, "in")
+        w_dir = os.path.join(base, "work")
+        o_dir = os.path.join(base, "out")
+        write(os.path.join(in_dir, "case.json"), json.dumps({
+            "case_id": "salvage-01",
+            "output_contract": {"result": "string", "status": "string"},
+        }, ensure_ascii=False))
+        rc_sv, txt_sv = run_lt(["finalize", "--salvage"], in_dir, w_dir, o_dir)
+        self.assertEqual(rc_sv, 0, txt_sv)
+        self.assertIn("finalize --salvage 完成", txt_sv)
+        res_sv = read_json(os.path.join(o_dir, "result.json"))
+        self.assertEqual(res_sv["case_id"], "salvage-01")
+        self.assertEqual(res_sv["status"], "partial")
+        self.assertTrue(res_sv["skill_output"].get("salvage"))
+        self.assertEqual(res_sv["uncertainty"][0]["category"], "run_failure")
+
 
 if __name__ == "__main__":
     unittest.main()

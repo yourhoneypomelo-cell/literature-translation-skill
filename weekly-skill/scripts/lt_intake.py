@@ -372,7 +372,10 @@ def _merge_same_row_blocks(blocks, width):
                 same_half = (l1["x1"] <= mid + 12 and l2["x1"] <= mid + 12) or \
                     (l1["x0"] >= mid - 12 and l2["x0"] >= mid - 12)
                 short_prefix = len(l1["text"]) <= 12 and gap <= 32.0
-                if overlap >= 0.5 * min(h1, h2) and -4.0 <= gap <= 42.0 and (same_half or short_prefix):
+                # Single-column lines crossing the page midpoint still join closely spaced inline tails
+                # (e.g. CJK line + "[1]。" or "3.2%。") without ever bridging a two-column gutter (>= 18 pt).
+                tight_inline = gap <= 14.0
+                if overlap >= 0.5 * min(h1, h2) and -4.0 <= gap <= 42.0 and (same_half or short_prefix or tight_inline):
                     glue = "" if gap < 0.12 * max(l1.get("size") or 8.0, 1.0) else " "
                     l1["text"] = squeeze(l1["text"] + glue + l2["text"])
                     l1["x0"] = min(l1["x0"], l2["x0"])
@@ -569,6 +572,20 @@ def _reconstruct_pdftotext_checkmark_tables(blocks):
     return result
 
 
+def _repair_small_caps(content):
+    """Collapse spurious Poppler inter-CJK spaces and IEEE small-caps splits (e.g. 'I NTRODUCTION')."""
+    content = re.sub(
+        r"(?<=[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef])\s+(?=[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef])",
+        "", content)
+    content = re.sub(
+        r"(?<![A-Za-z])([B-HJ-Z])\s+([A-Z]{4,})\b",
+        lambda m: m.group(1) + m.group(2), content)
+    content = re.sub(
+        r"\b([AI])\s+(BSTRACT|CKNOWLEDGMENTS?|PPENDIX|NALYSIS|PPLICATIONS?|NTRODUCTION|MPLEMENTATION)\b",
+        lambda m: m.group(1) + m.group(2), content)
+    return content
+
+
 def _pdf_pdftotext_bbox(path, pages, deadline):
     tool = _find_tool("pdftotext")
     if not tool:
@@ -612,7 +629,7 @@ def _pdf_pdftotext_bbox(path, pages, deadline):
                         wh = wy1 - wy0
                         if wh > 0:
                             word_heights.extend([wh] * len(stripped))
-                content = normalize_text(" ".join(word_texts))
+                content = _repair_small_caps(normalize_text(" ".join(word_texts)))
                 if not content.strip():
                     continue
                 y0 = float(line.get("yMin") or 0)
@@ -1964,7 +1981,8 @@ FRONT_MATTER_RE = re.compile(
     r"@|\buniversity\b|\binstitut|\bdepartment\b|\blaborator|\bcollege\b|\bschool of\b|\bacademy\b|"
     r"\bfaculty\b|\bcent(er|re) for\b|\bdated:|\breceived\b|\bcorrespond|\bequally\b|e-?mail|orcid|"
     r"\bco\.,? ?ltd|\binc\.|\bgmbh\b|\bp\.?o\.? box|\bresearch\b.*\b(china|usa|u\.s\.a|korea|japan|"
-    r"germany|france|u\.k\.|india)\b|\u5927\u5b66|\u5b66\u9662|\u7814\u7a76\u6240|\u901a\u8baf\u4f5c\u8005",
+    r"germany|france|u\.k\.|india)\b|\u5927\u5b66|\u5b66\u9662|\u7814\u7a76\u6240|\u5b9e\u9a8c\u5ba4|"
+    r"\u901a\u8baf\u4f5c\u8005|\u901a\u4fe1\u4f5c\u8005|\u6536\u7a3f\u65e5\u671f|\u57fa\u91d1\u9879\u76ee",
     re.I)
 MATH_SYMBOLS = set("=+\u2212\u00d7\u00b7\u2211\u222b\u221a\u2264\u2265\u2248\u221d\u2202\u2207|\u27e9\u27e8"
                    "^_{}\u2208\u2209\u2282\u2286\u222a\u2229\u2192\u2190\u2194\u21d2\u2261\u2260\u00b1\u2297"
@@ -2248,6 +2266,47 @@ def _starts_continuation(text):
     return bool(re.match(r"[a-z\u03b1-\u03c9(\[\u2264\u2265=<>+\-\u2212\u00d7,;\u2208\u2286\u2282]", text.strip()[:1] or "X"))
 
 
+_KEYWORDS_START_RE = re.compile(r"^\s*(?:Keywords?|Index\s+Terms?|\u5173\u952e\u8bcd)\s*[\u2014\u2013:\uff1a]", re.I)
+_IEEE_HEADING_LINE_RE = re.compile(
+    r"^\s*(?:[IVX]{1,5}\.|[A-Z]\.|\d{1,2}(?:\.\d{1,2}){0,3}\.?)\s+[A-Z\u4e00-\u9fff]")
+_ZH_HEADING_LINE_RE = re.compile(
+    r"^\s*(?:[\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341]{1,3}\u3001|\d{1,2}\u3001|"
+    r"\u7b2c[\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341\d]{1,3}[\u7ae0\u8282]|"
+    r"\d{1,2}(?:\.\d{1,2}){0,2}\s+)[\u4e00-\u9fff]")
+
+
+def _standalone_heading_line(text):
+    """True when a single line is a standalone section/subsection heading (IEEE Roman/letter or CJK numbered)."""
+    t = text.strip()
+    if not t or len(t) > 90 or ends_sentence(t) or t.endswith((",", ";", "\uff0c", "\uff1b")):
+        return False
+    if _author_list(t) or re.match(r"^\s*[A-Z]\.\s+[A-Z][a-z]+,", t):
+        return False
+    if CAPTION_RE.match(t):
+        return False
+    alpha = words(t)
+    cjk = cjk_count(t)
+    if (len(alpha) + cjk / 2.0) > 12:
+        return False
+    if HEADING_NAME_RE.match(t):
+        return True
+    if _ZH_HEADING_LINE_RE.match(t) and len(t) <= 45:
+        return True
+    if _IEEE_HEADING_LINE_RE.match(t) and not re.search(r"[,;]\s+[a-z]", t):
+        # Reject wrapped sentence lines like "2.1. The device exhibited a" (ends in open function word
+        # or starts with a decimal sentence tail followed by an article + past-tense/finite verb).
+        last_w = (alpha[-1].lower() if alpha else "")
+        if last_w in OPEN_END_WORDS:
+            return False
+        if re.match(r"^\s*\d+\.\d+\.\s+(?:The|This|These|Those|It|We|Our|In|For|At|As|A|An)\s+", t):
+            return False
+        # Avoid matching a normal prose line starting with an initial ("A. Smith showed...").
+        if re.match(r"^\s*[A-Z]\.\s+", t) and len(alpha) > 8:
+            return False
+        return True
+    return False
+
+
 def _group_layout(lines, leading, line_blocks, pitch=0.0, estimated_size=False):
     """Group the lines of a layout IR into paragraphs. Returns a list of paragraph dicts."""
     paragraphs = []
@@ -2300,6 +2359,20 @@ def _group_layout(lines, leading, line_blocks, pitch=0.0, estimated_size=False):
                     why = "gap"
                 elif size_jump:
                     why = "size"
+                elif _KEYWORDS_START_RE.match(line["text"]):
+                    why = "keywords"
+                elif _standalone_heading_line(line["text"]) and (
+                        sentence_done or _standalone_heading_line(prev["text"]) or prev["block"] != line["block"] or
+                        short_prev or line.get("bold") or (pitch > 0 and dy > 1.15 * pitch)):
+                    why = "heading"
+                elif len(current["lines"]) == 1 and _standalone_heading_line(prev["text"]) and \
+                        not _standalone_heading_line(line["text"]) and not (
+                            abs((prev.get("size") or 0) - (line.get("size") or 0)) <= 0.3 and
+                            ((prev["bold"] and line["bold"]) or (prev["text"].isupper() and line["text"].isupper())) and
+                            len(line["text"]) <= 60 and not ends_sentence(line["text"]) and
+                            not re.match(r"^(?:The|This|We|In|Our|However|Although|Because|Since)\b", line["text"].strip())
+                        ):
+                    why = "heading_end"
                 elif not open_math and _mathy_line(prev) != _mathy_line(line) and \
                         max(len(_alpha_words(prev["text"])), len(_alpha_words(line["text"]))) >= 4 and \
                         (prev["block"] != line["block"] or gap > eff_leading + 1.5 or
@@ -2484,7 +2557,7 @@ def _classify_layout(records, body, estimated_size=False):
     """Give every paragraph record of a layout IR a kind."""
     title_done = False
     first_page = records[0]["page"] if records else 1
-    largest = max((r["size"] for r in records if r["page"] == first_page and len(r["text"]) >= 12),
+    largest = max((r["size"] for r in records if r["page"] == first_page and (len(r["text"]) >= 12 or cjk_count(r["text"]) >= 6)),
                   default=0.0)
     for record in records:
         text = record["text"]
@@ -2494,7 +2567,7 @@ def _classify_layout(records, body, estimated_size=False):
         elif not prose and _looks_formula(text, record["math"], record["lines"]):
             record["kind"] = "formula"
         elif (not title_done and record["page"] == first_page and record["size"] >= body + 2.0 and
-              record["size"] >= largest - 0.3 and len(text) >= 12 and not ends_sentence(text.rstrip(":"))):
+              record["size"] >= largest - 0.3 and (len(text) >= 12 or cjk_count(text) >= 6) and not ends_sentence(text.rstrip(":"))):
             record["kind"] = "title"
             title_done = True
         elif _looks_heading(text, record["size"], record["bold"], body, record["lines"],
@@ -2533,40 +2606,101 @@ def _classify_layout(records, body, estimated_size=False):
                 break
 
 
+_NAME_PAIR_RE = re.compile(r"\b[A-Z][a-z]{1,20}\s+[A-Z][a-z'\u2019\-]{1,24}\b")
+
+
+def _looks_cjk_front_matter(text):
+    """True when a CJK page-1 block is author/affiliation/metadata rather than body or abstract prose."""
+    stripped = text.strip()
+    if not stripped:
+        return False
+    if re.match(r"^(?:\u6458\s*\u8981|\u5173\u952e\u8bcd|\u5f15\s*\u8a00)\s*[:\uff1a]", stripped):
+        return False
+    hits = len(FRONT_MATTER_RE.findall(stripped))
+    if hits and len(stripped) < 220 and not re.search(r"[\u3002\uff01\uff1f]", stripped):
+        return True
+    if hits >= 2 and len(stripped) < 260:
+        return True
+    # Short Chinese author list with no sentence punctuation (e.g. "张三1, 李四1, 王五2*").
+    if not re.search(r"[\u3002\uff01\uff1f\uff1b]", stripped) and len(stripped) <= 90 and \
+            cjk_count(stripped) <= 24 and re.search(r"[,，、\d\*†‡]", stripped) and not NUM_HEADING_RE.match(stripped):
+        return True
+    return False
+
+
 def _front_matter(records):
     """Mark author lines, affiliations and similar text between the title and the first content."""
     if not records:
         return
     first_page = records[0]["page"]
     start = next((i for i, r in enumerate(records) if r["kind"] == "title"), None)
-    if start is None:
-        return
-    for record in records[start + 1:]:
-        if record["page"] != first_page:
-            break
-        if record["kind"] == "heading":
-            if FRONT_MATTER_RE.search(record["text"]) or re.search(r"\b(and|,)\b", record["text"]) and \
-                    not HEADING_NAME_RE.match(record["text"].strip()) and not NUM_HEADING_RE.match(record["text"]):
-                record["kind"] = "front_matter"
-                continue
-            break
-        if record["kind"] in ("paragraph", "footnote", "list_item"):
-            text = record["text"]
-            tokens = words(text)
-            total = max(1, len(tokens))
-            lower = sum(1 for w in tokens if w[:1].islower() and len(w) > 3) / float(total)
-            hits = len(FRONT_MATTER_RE.findall(text))
-            # Running prose has many lower-case words; author lists and addresses have few.
-            if len(tokens) >= 30 and lower >= 0.5 and hits <= 1:
+    # OCR / geometry-free layout: recover page-1 title when record 0 is title-like and followed by author/affiliation lines.
+    if start is None and len(records) >= 3 and records[0]["page"] == first_page and records[0]["kind"] == "paragraph":
+        first_txt = records[0]["text"].strip()
+        if 12 <= len(first_txt) <= 180 and not ends_sentence(first_txt) and not HEADING_NAME_RE.match(first_txt):
+            tail_meta = any(
+                r["page"] == first_page and (
+                    FRONT_MATTER_RE.search(r["text"]) or
+                    (len(_NAME_PAIR_RE.findall(r["text"])) >= 3 and not ends_sentence(r["text"]) and len(r["text"]) < 320)
+                )
+                for r in records[1:4]
+            )
+            if tail_meta:
+                records[0]["kind"] = "title"
+                start = 0
+    if start is not None:
+        for record in records[start + 1:]:
+            if record["page"] != first_page:
                 break
-            if hits or lower < 0.4 or len(tokens) < 18 or _author_list(text):
-                record["kind"] = "front_matter"
-            else:
+            if record["kind"] == "heading":
+                if FRONT_MATTER_RE.search(record["text"]) or re.search(r"\b(and|,)\b", record["text"]) and \
+                        not HEADING_NAME_RE.match(record["text"].strip()) and not NUM_HEADING_RE.match(record["text"]):
+                    record["kind"] = "front_matter"
+                    continue
                 break
+            if record["kind"] in ("paragraph", "footnote", "list_item"):
+                text = record["text"]
+                if cjk_count(text) >= 12:
+                    if _looks_cjk_front_matter(text):
+                        record["kind"] = "front_matter"
+                        continue
+                    break
+                tokens = words(text)
+                total = max(1, len(tokens))
+                lower = sum(1 for w in tokens if w[:1].islower() and len(w) > 3) / float(total)
+                hits = len(FRONT_MATTER_RE.findall(text))
+                many_names = len(_NAME_PAIR_RE.findall(text)) >= 3 and not ends_sentence(text) and len(text) < 320
+                # Running prose has many lower-case words; author lists and addresses have few.
+                if len(tokens) >= 30 and lower >= 0.5 and hits <= 1 and not many_names:
+                    break
+                if hits or lower < 0.4 or len(tokens) < 18 or _author_list(text) or many_names:
+                    record["kind"] = "front_matter"
+                else:
+                    break
     for record in records:
         if record["kind"] in ("paragraph", "footnote", "list_item") and len(record["text"]) < 400 and \
                 re.search(r"(e-?mail|correspond(ing|ence) author|@[a-z0-9.\-]+\.[a-z]{2,})", record["text"], re.I) \
-                and record["page"] <= first_page + 1 and len(words(record["text"])) < 40:
+                and record["page"] <= first_page + 1 and len(words(record["text"])) < 40 and cjk_count(record["text"]) < 40:
+            record["kind"] = "front_matter"
+    # Second-column author blocks on page 1 (IEEE multi-column headers) sit right above their email lines
+    # even after the first column's abstract/intro appeared in reading order.
+    for index, record in enumerate(records):
+        if record["page"] != first_page or record["kind"] not in ("paragraph", "footnote", "list_item"):
+            continue
+        text = record["text"]
+        if len(text) >= 180 or ends_sentence(text) or cjk_count(text) >= 16:
+            continue
+        if NUM_HEADING_RE.match(text) or HEADING_NAME_RE.match(text.strip()) or CAPTION_RE.match(text):
+            continue
+        tokens = words(text)
+        if not tokens or len(tokens) > 14:
+            continue
+        lower = sum(1 for w in tokens if w[:1].islower() and len(w) > 3) / float(len(tokens))
+        near_email = any(
+            records[j]["page"] == first_page and records[j]["kind"] == "front_matter"
+            for j in range(index + 1, min(len(records), index + 5))
+        )
+        if near_email and (FRONT_MATTER_RE.search(text) or (lower < 0.25 and len(tokens) <= 8)):
             record["kind"] = "front_matter"
 
 
@@ -2589,8 +2723,12 @@ def _floats(records, body):
             hops = 0
             while 0 <= position < len(records) and hops < 80:
                 other = records[position]
-                if other["page"] != record["page"] or other["kind"] in ("caption", "title", "front_matter",
-                                                                      "table", "figure_text"):
+                stop_kinds = ("caption", "title", "front_matter", "table", "figure_text")
+                if other["page"] != record["page"] or other["kind"] in stop_kinds:
+                    break
+                # Stop at a numbered display equation (e.g. "... (3)") above a figure,
+                # while still absorbing unnumbered math-like diagram labels inside a figure.
+                if target == "figure_text" and other["kind"] == "formula" and re.search(r"\(\s*[A-Z]?\d+[a-z]?\s*\)\s*$", other["text"]):
                     break
                 if geometry and other.get("y0") is not None:
                     # The piece must sit in the column of the caption, above it for a figure and on
@@ -2620,7 +2758,8 @@ def _floats(records, body):
                 narrow_label = (step == -1 and target == "figure_text" and other["lines"] == 1 and
                                 geometry and other.get("x1") is not None and
                                 (other["x1"] - other["x0"]) < 0.55 * max(1.0, record["x1"] - record["x0"]))
-                sentence = (not subfig) and (not narrow_label) and ends_sentence(text) and len(words(text)) >= 8
+                sentence = (not subfig) and (not narrow_label) and ends_sentence(text) and \
+                    (len(words(text)) >= 8 or cjk_count(text) >= 16)
                 solid = (not subfig) and (not narrow_label) and body_sized and (
                     other["lines"] >= 3 or sentence or (other.get("prose_shape") and other["lines"] >= 2))
                 if step == -1:
@@ -2887,6 +3026,32 @@ _MANGLED_MATH_RE = re.compile(
     r"\(\s*[a-z]\s*\u2212\s*\d\s*\)\s*\d|\b[a-z]\u22121[12]\b")
 
 
+_OCR_SUSPECT_RE = re.compile(
+    r"\b\d+\s*[x\u00d7]\s*10[\*\u00b0\?]|"
+    r"(?<!\d)10[\u00b0\*](?=\s|$|[,.;)])|"
+    r"\b\d+(?:\.\d+)?\s*(?:LC|wC|pC|AC|~C|uC)/cm[2\u00b2\?]?|"
+    r"\b\d+(?:\.\d+)?\s*jam\b|"
+    r"\b\d+(?:\.\d+)?\s*Q[\-\u00b7]?cm\b|"
+    r"\ufffd|"
+    r"(?<![A-Za-z])(?:heg|heff)\b|"
+    r"Electronic\s+mail:\s*\S+"
+)
+
+
+def _find_ocr_suspects(text):
+    """List concrete OCR-damaged spans (broken exponents, units, glyphs) so translator flags instead of guessing."""
+    if not text:
+        return []
+    seen = []
+    for m in _OCR_SUSPECT_RE.finditer(text):
+        tok = m.group(0).strip()
+        if tok and tok not in seen:
+            seen.append(tok)
+        if len(seen) >= 8:
+            break
+    return seen
+
+
 def _mangled_inline_math(text):
     """True when a translatable segment still carries signs of PDF-flattened inline fractions or binomials."""
     return bool(text and _MANGLED_MATH_RE.search(text))
@@ -2936,13 +3101,15 @@ def build_segments(ir, target_lang=None):
                 record["flags"].append("continues_into_formula")
         records = _split_references(records)
         stats.update({"body_size": body, "line_blocks": line_blocks, "leading": round(leading, 2)})
-        if ir.get("ocr"):
-            for record in records:
-                record["flags"].append("ocr")
     else:
         vocab = set()
         records = _records_from_logical(ir)
+        if ir.get("ocr"):
+            _front_matter(records)
         records = _split_references(records)
+    if ir.get("ocr"):
+        for record in records:
+            record["flags"].append("ocr")
     segments = []
     section = None
     role = None
@@ -2964,12 +3131,17 @@ def build_segments(ir, target_lang=None):
             flags.append("garbled")
         if ir.get("layout") and kind in ("paragraph", "caption", "list_item") and _mangled_inline_math(text):
             flags.append("mangled_math")
+        ocr_suspects = _find_ocr_suspects(text) if "ocr" in flags else []
+        if ocr_suspects:
+            flags.append("ocr_damaged")
         segment = {
             "id": "P%0*d" % (width, len(segments) + 1), "kind": kind,
             "page": record["page"], "page_end": record["page_end"], "section": section, "role": role,
             "text": text, "lang": lang, "flags": flags, "source_ref": record.get("source_ref"),
             "translate": kind in TRANSLATABLE_KINDS, "why_not": None,
         }
+        if ocr_suspects:
+            segment["ocr_suspects"] = ocr_suspects
         if record.get("joins"):
             segment["joins"] = record["joins"]
         if kind in VERBATIM_KINDS:
@@ -2985,8 +3157,15 @@ def build_segments(ir, target_lang=None):
             compact = re.sub(r"\s+", "", text)
             digits = sum(1 for ch in compact if ch.isdigit())
             prose_words = len(re.findall(r"[A-Za-z]{2,}", text)) + len(re.findall(r"[\u4e00-\u9fff]{2,}", text))
-            if len(text) <= 1200 and len(compact) >= 8 and digits < 0.22 * len(compact) and \
-                    prose_words >= 4 and not _undecoded_glyphs(text):
+            tlines = [ln for ln in text.splitlines() if ln.strip()]
+            compact_text_table = (
+                len(text) <= 500 and len(compact) >= 8 and len(tlines) >= 5 and
+                digits < 0.40 * len(compact) and prose_words >= 4
+            )
+            conceptual_table = (
+                len(text) <= 1200 and len(compact) >= 8 and digits < 0.22 * len(compact) and prose_words >= 4
+            )
+            if (compact_text_table or conceptual_table) and not _undecoded_glyphs(text):
                 segment["translate"] = True
                 segment["flags"].append("table_header_text")
             else:
@@ -3012,6 +3191,22 @@ def build_segments(ir, target_lang=None):
         if kind == "paragraph":
             first_content = False
         segments.append(segment)
+    # Mark body paragraphs cut off in mid-sentence at the end of a page/scan (no terminal punctuation
+    # and not immediately followed by a display formula, list or table), so the translator never invents an ending.
+    body_indices = [i for i, seg in enumerate(segments) if seg["kind"] == "paragraph" and seg.get("translate")]
+    if body_indices:
+        last_body_idx = body_indices[-1]
+        for idx in body_indices:
+            seg = segments[idx]
+            txt = seg["text"].rstrip()
+            if len(txt) < 25 or ends_sentence(txt) or txt.endswith((":", "\uff1a", ";", "\uff1b", ")", "\uff09", "]")):
+                continue
+            nxt = segments[idx + 1] if idx + 1 < len(segments) else None
+            if nxt is not None and nxt["kind"] in ("formula", "table", "list_item"):
+                continue
+            if idx == last_body_idx or "ocr" in seg["flags"]:
+                if "ends_mid_sentence" not in seg["flags"]:
+                    seg["flags"].append("ends_mid_sentence")
     stats["segments"] = len(segments)
     stats["by_kind"] = {}
     for segment in segments:

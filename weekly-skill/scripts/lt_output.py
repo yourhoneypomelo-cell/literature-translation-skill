@@ -1022,7 +1022,11 @@ def decide_status(context):
         reason = "范围内 %d 段均已翻译，但仍有 %d 处核验错误未解决" % (in_scope, errors)
     elif any(limit.get("blocking") for limit in limits):
         state = "partial"
-        reason = "能读出的段落均已翻译，但有一部分材料未能读取"
+        blocking_cats = {limit.get("category") for limit in limits if limit.get("blocking")}
+        if "ocr_uncertain" in blocking_cats:
+            reason = "范围内 %d 段均已翻译，但原文为 OCR 扫描件且存在识别残缺或页尾截断，状态如实标为部分完成" % in_scope
+        else:
+            reason = "能读出的段落均已翻译，但有一部分材料未能读取"
     else:
         state = "success"
         reason = "范围内 %d 段全部翻译，核验无未解决错误" % in_scope
@@ -1073,7 +1077,34 @@ def _as_type(value, wanted, fallback_text=None):
     return value
 
 
-def provider_for(name, hint=""):
+_QA_HINT_RE = re.compile(
+    r"回答[:：\s]|回答[一-龥A-Za-z]|问题[:：\s]|分别如何|如何|为何|为什么|多少|哪些|是否|"
+    r"给出.{0,12}(?:数值|依据|结论|定位)|核心发现|关键结论|核心方法|[？?]|"
+    r"\b(?:answer\s*:|question\b|how\s+does|what\s+(?:is|are|was|were)|why\b|key\s+findings?\b|summarize\b)",
+    re.I,
+)
+_QA_FIELD_NAME_RE = re.compile(r"^(?:answers?|response|答案|回答)$", re.I)
+
+
+def _uncertainty_category(utype, text=""):
+    """Map an uncertainty item onto the 5 canonical categories required by the challenge guide."""
+    t = (utype or "").lower()
+    s = text or ""
+    if t in ("ocr_uncertain", "ocr") or "OCR" in s or "扫描" in s:
+        return "ocr_uncertain"
+    if t in ("run_failure", "error") or "失败" in s or "时限" in s:
+        return "run_failure"
+    if t == "cannot_judge" or "无法判断" in s:
+        return "cannot_judge"
+    if t in ("missing_material", "skipped", "unfilled_contract") or \
+            any(k in s for k in ("未能读取", "无文字层", "图片型表格", "截断", "超出总页数", "未命中", "尚未填写", "保留原文", "原样保留")):
+        return "missing_material"
+    if t in ("material_conflict", "translator", "unresolved_check", "agent", "conflict_needs_confirmation", "convention"):
+        return "conflict_needs_confirmation"
+    return "missing_material"
+
+
+def provider_for(name, hint="", has_primary=False, field_type=""):
     """The product of the pipeline that fills a contract field, or None when only the agent can write it."""
     low = name.strip().lower()
     head = _HEAD_RE.search(low)
@@ -1106,8 +1137,16 @@ def provider_for(name, hint=""):
     for key, pattern, _ in FIELD_RULES:
         if re.search(pattern, low, re.I):
             return key
-    hint = (hint or "").lower()
+    raw_hint = hint or ""
+    hint = raw_hint.lower()
     if MAIN_RESULT_RE.match(low):
+        # Never let a reading-comprehension QA field ("answer": "回答：...") or a secondary
+        # answer field alongside an existing result/translation field be hijacked by main_result.
+        if _QA_HINT_RE.search(raw_hint) and not re.search(r"翻译结果|双语对照|译文|bilingual|translation\s+result", raw_hint, re.I):
+            return None
+        if has_primary and _QA_FIELD_NAME_RE.match(low) and (field_type or "").lower() == "string" and \
+                not re.search(r"翻译|双语|译文|bilingual|translat", raw_hint, re.I):
+            return None
         # A generic main field ("result", "answer", "output") stays main_result unless its hint
         # exclusively narrows it to pairs or plain translation; secondary hints (glossary,
         # verification, uncertainty) never hijack the main deliverable.
@@ -1118,6 +1157,8 @@ def provider_for(name, hint=""):
             return matched_hints[0]
         return "main_result"
     if hint:
+        if _QA_HINT_RE.search(raw_hint) and not re.search(r"翻译结果|双语对照|译文|bilingual|translation", raw_hint, re.I):
+            return None
         for key, _, pattern in FIELD_RULES:
             if pattern and re.search(pattern, hint, re.I):
                 return key
@@ -1388,11 +1429,23 @@ def _is_placeholder_extra(value):
     return False
 
 
-def _fill_field(field, canon, extra, prefix=""):
+def contract_has_primary(fields):
+    """True when the contract already contains a primary translation/pairs/result field (other than 'answer')."""
+    for f in fields or ():
+        low = (f.get("name") or "").strip().lower()
+        if _QA_FIELD_NAME_RE.match(low):
+            continue
+        prov = provider_for(f.get("name") or "", f.get("hint") or "")
+        if prov in ("translation", "pairs", "main_result"):
+            return True
+    return False
+
+
+def _fill_field(field, canon, extra, prefix="", has_primary=False):
     """Fill one contract field. Returns (value, report entry)."""
     name = field["name"]
     path = prefix + name
-    provider = provider_for(name, field.get("hint"))
+    provider = provider_for(name, field.get("hint"), has_primary=has_primary, field_type=field.get("type") or "")
     if path in extra:
         raw_extra = extra[path]
         # Never let extra_fields.json spoof status="success" when the pipeline status is not success,
@@ -1484,10 +1537,11 @@ def fill_contract(fields, canon, extra):
     A report entry is {field, filled_by, provider, missing}. `filled_by` is "skill", "agent" or
     "nobody". `missing` names the members of an object field that still need the agent, as dotted paths.
     """
+    has_primary = contract_has_primary(fields)
     values = []
     report = []
     for field in fields:
-        value, entry = _fill_field(field, canon, extra)
+        value, entry = _fill_field(field, canon, extra, has_primary=has_primary)
         values.append((field["name"], value))
         report.append(entry)
     return values, report
@@ -1527,6 +1581,9 @@ def build_result(context):
     for record in errors:
         uncertainty.append({"id": record["id"], "type": "unresolved_check",
                             "text": record["message"] + (" [%s]" % record["token"] if record.get("token") else "")})
+    for u_item in uncertainty:
+        if isinstance(u_item, dict) and not u_item.get("category"):
+            u_item["category"] = _uncertainty_category(u_item.get("type"), u_item.get("text"))
     status = decide_status({
         "metrics": metrics, "limits": context.get("limits"), "segments_total": len(segments),
         "no_text_reason": context.get("no_text_reason"), "handover": context.get("handover"),
@@ -1634,7 +1691,7 @@ def build_result(context):
         status["limits"].append("输出契约未填字段：" + "、".join(unfilled_required))
         if not status["handover"]:
             status["handover"] = "在 /app/work/extra_fields.json 中补齐必填契约字段（%s）后重新运行 finalize。" % listed
-        uncertainty.append({"id": None, "type": "unfilled_contract",
+        uncertainty.append({"id": None, "type": "unfilled_contract", "category": "missing_material",
                             "text": "输出契约中以下必填字段尚未填写：" + "、".join(unfilled_required)})
         canon["status"] = status
         canon["status_reason"] = status["reason"] + ("；限制：" + "；".join(status["limits"]) if status["limits"] else "")

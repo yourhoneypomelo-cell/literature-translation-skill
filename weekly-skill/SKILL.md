@@ -2,7 +2,7 @@
 name: weekly-skill
 description: "科研文献翻译与译文核验（英↔中）。凡任务要求翻译论文、文献（含 PDF、Markdown、case.json 内联段落）的全文、章节或指定段落，或要求双语对照、术语表、已有译稿核验与修订、把结果写入 result.json 时，务必先加载本 Skill 再动手。配套脚本自动抽取原文并分段编号（跨页跨栏接续）、锁定术语并全篇回填、分批续译、核验数字/单位/公式/图表编号/文献引用、生成句级对齐，并按 case.json 的 output_contract 组装 /app/output/result.json。非翻译或非文献核验任务（如纯代码开发、闲聊、数据分析）勿加载本 Skill。Use for any scientific paper or literature translation task (PDF, Markdown, embedded case.json paragraphs, or draft translation revision/QA): translate, bilingual alignment, glossary, translation QA."
 metadata:
-  version: "1.6.0"
+  version: "1.6.1"
   language: zh-CN
   license: MIT
 ---
@@ -52,11 +52,11 @@ python3 -B /skills/weekly-skill/scripts/lt.py <命令>
 
 1. **逐段全译**：一段原文对应一段译文。不合并、不拆段、不跳过、不概括、不添加原文没有的内容。
 2. **术语**：术语表里的术语必须用表中译名，全篇一致；英译中时，仅对 `LT next` 标出的核心术语 `〔首现〕`（或原文自带缩写的术语，如“检索增强生成（RAG）”）在正文首次出现时括注一次原文或缩写，其余位置、常见词组以及标题与小标题不加英文括注，避免段内堆砌括号影响流畅度；中译英时不加中文括注。
-3. **保留项原样**：每段标题行“保留项”列出的内容必须原样出现在译文中，包括数字、小数位、正负号、单位、变量与行内公式、化学式、缩写，以及文献引用标记（`[12]`、上标数字、`Smith et al., 2020`，作者姓名不译）。
+3. **保留项与变量符号原样**：每段标题行“保留项”列出的内容必须原样出现在译文中，包括数字、小数位、正负号、单位、变量与行内公式、化学式、缩写，以及文献引用标记（`[12]`、上标数字、`Smith et al., 2020`，作者姓名不译）。**原文物理量与变量符号（如 `Pr`、`heff`、`d ln C`、`S21`）严格照原文写法保留，切勿自行改成不同下标（如把 `heff` 误改 `h_c`）或擅增多余下划线**。
 4. **编号写法**：Fig. 2a → 图 2a；Table 1 → 表 1；Eq. (3) → 式 (3)；Section 3.2 → 第 3.2 节；Ref. 41 → 文献 41；标题编号照抄（“2.1 Methods” → “2.1 方法”）。即使保留项栏列出 `Figure 1b`/`Table 1`/`Section 5.4`，中文正文中也译为“图 1b / 表 1 / 第 5.4 节”，勿留半角英文 `(Figure 1b)`。
 5. **逻辑、极性与指代关系**：否定、限定（only、at least、up to、unless）、因果、让步、对照（rather than、in contrast）、前者/后者（the former/the latter）、双重否定（cannot rule out → 无法排除，切勿翻转为“已排除”）与 `respectively` 对应及数值先后顺序必须与原文严格一致；倍数变化（如 `increased by N-fold`）避开歧义的“提高了 N 倍”，明确译为“提高至原来的 N 倍 / 提高至 N 倍 / 为原来的 N 倍”；推测词（may/might/suggest）不得拔高为“证明/必然”；数字量级词（万/亿/million/billion）不得漏译；概念表表头逐格保留 `No / -free / without` 否定与免除限定（如 `No extra LLM` 译为“无需额外 LLM”而非“额外 LLM”，`Pre-LLM` 译为“LLM 调用前”而非“前置 LLM”）。
 6. **学术文体与精校**：英译中遵循顶刊学术中文习惯——`(ours)` 译为“本文”或“本文方法”而非“我们的”；按学科语境消歧多义词，切忌在算法/安全语境把 `legitimate` 机械误译为法律义“合法”（应译“正常/可信”），`ground-truth` 译为“真实/基准答案”，`adapt as a baseline` 译为“适配为基线”，`grounded in` 译为“以……为依据”；化被动为主动或无主句，减少生硬“被”字句；理顺长后置定语与主谓施受关系，保留语境限定（如 `under ...`、`at least N`、`across all X and Y`），中文正文中的作者年份引用统一采用全角标点。
-7. **拿不准与 OCR 残缺就标出来**：写 `@@uncertain 段号: 说明`，不要含混带过，不要编造。扫描件经 OCR 损坏的指数、单位或符码（如 `10*`、`10°`、`uC/cm?`、`5 pm`、`Q-cm`）以及页尾截断段落（标 `ends_mid_sentence` / `ocr_damaged`），**严禁凭常识猜测补全**，在译文对应位置标注 `[无法辨认]` 并写 `@@uncertain`，按实际残缺诚实保持 `partial` 状态；修订已有译稿时，仅把**实际写入 `fix_NN.txt` 并经 `check` 确认的修改**写入修订摘要/缺陷报告，绝不声称已修却未改动译文。
+7. **拿不准与 OCR 残缺就标出来**：写 `@@uncertain 段号: 说明`，不要含混带过，不要编造。扫描件经 OCR 损坏的指数、单位、上标引用或符码（如 `10*`、`10°`、`uC/cm?`、`5 pm`、`Q-cm`）以及页尾截断段落（标 `ends_mid_sentence` / `ocr_damaged`），**严禁凭常识猜测补全**——损坏的上标引用在对应处写 `[引用无法辨认]`，损坏的指数写 `10^[无法辨认]`，其余残缺写 `[无法辨认]`，同时写 `@@uncertain` 并按实际残缺诚实保持 `partial` 状态；修订已有译稿时，仅把**实际写入 `fix_NN.txt` 并经 `check` 确认的修改**写入修订摘要/缺陷报告，绝不声称已修却未改动译文。
 8. **不用管的部分**：行间公式、参考文献列表、作者与单位、图内文字由脚本原样保留并在结果中注明。
 
 ## 交付前校验门（Validation）

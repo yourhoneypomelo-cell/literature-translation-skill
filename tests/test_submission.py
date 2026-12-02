@@ -402,7 +402,7 @@ class RealSkillFolder(unittest.TestCase):
             self.assertIn(heading, readme, heading)
         skill_md = _read("SKILL.md")
         self.assertIn("finalize --salvage", skill_md)
-        self.assertIn("1.6.0", skill_md)
+        self.assertRegex(skill_md, r'version:\s*"1\.6\.\d+"')
         out_schema = _read("references/output-schema.md")
         for cat in ("missing_material", "conflict_needs_confirmation", "cannot_judge", "run_failure", "ocr_uncertain"):
             self.assertIn(cat, out_schema, cat)

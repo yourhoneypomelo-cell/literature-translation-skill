@@ -1094,7 +1094,7 @@ def batch_block(state, segments, batch, entries, translations, total):
             hints.append("页尾/段尾截断：切勿凭常识补写续文，保留截断处并写 @@uncertain")
         if "ocr_damaged" in item.get("flags", []):
             suspects = "、".join((item.get("ocr_suspects") or [])[:5])
-            hints.append("OCR 疑似残缺（%s）：无法辨认的指数/单位/符号请行内标注[无法辨认]并记 @@uncertain，切勿臆改变量名" % (suspects or "符号损坏"))
+            hints.append("OCR 疑似残缺（%s）：不可辨认的上标引用标为[引用无法辨认]，指数标为10^[无法辨认]，其余标[无法辨认]并记 @@uncertain；切勿猜测补全或擅改变量符号（如 Pr、heff）" % (suspects or "符号损坏"))
         if item["kind"] == "table":
             hints.append("表格：逐行翻译文字单元格，数字与单位原样，保持行列顺序与分隔符")
         header = "@@ %s 〔%s〕" % (item["id"], " ".join(meta))
@@ -1277,6 +1277,7 @@ def cmd_check(args):
         if top_risk:
             out("推荐做盲回译/语义精校的高风险段落（最多 3 段）：" +
                 "；".join("%s（%s）" % (item["id"], item["reason"]) for item in top_risk))
+            out("  精校核对项：变量符号原样（如 Pr/heff 不改下标）、approximately/约、more than/不仅限于、respectively 前后数值顺序、N-fold（用“提高至 N 倍/为原来的 N 倍”）。")
     if contract:
         unfilled_chk = [item["field"] for item in contract if item["filled_by"] == "nobody"]
         unfilled_chk += [member for item in contract for member in item.get("missing", [])]

@@ -35,8 +35,11 @@ Agent 在 `extra_fields.json` 中给出的契约之外的字段也写在顶层�
 
 ## 契约是怎么读的
 
-脚本在 `case.json` 中查找名为 `output_contract`、`output_schema`、`required_fields`、`expected_output`
-等的字段（可在嵌套对象里），并接受下列形状：
+脚本在 `case.json` 中查找名为 `output_contract`、`output_schema`、`contract`、`schema`、
+`required_fields`、`expected_output` 等的字段（可在嵌套对象里），并接受下列形状：
+
+没有找到这样的字段时，`result.json` 仍写入 `translation`（全文译文）、`paragraph_pairs`（段落对）、
+`glossary`、`verification` 和 `source_locations`。`prepare` 会说明这一点。
 
 | 形状 | 例子 |
 | --- | --- |
@@ -49,7 +52,7 @@ Agent 在 `extra_fields.json` 中给出的契约之外的字段也写在顶层�
 | 对象字段及其成员 | `{"result": {"translated_text": "string", "term_table": "array"}}` |
 | 列出取值的字段 | `{"status": {"type": "string", "enum": ["completed", "partial"]}}` |
 
-找到的位置记在 `skill_output.contract.found_at`。没有契约时只输出通用字段。
+找到的位置记在 `skill_output.contract.found_at`。没有找到可识别的契约字段列表时，仍输出上文列出的五个默认字段及通用字段。
 
 ## 契约字段是怎么填的
 

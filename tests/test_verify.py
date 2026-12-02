@@ -7,9 +7,14 @@ import unittest
 
 from tests import helpers  # noqa: F401 - sets the import path
 
-from ltlib import align, invariants, terms, verify  # noqa: E402
-from ltlib import state as st  # noqa: E402
-from ltlib.textutil import split_sentences  # noqa: E402
+import lt_check as invariants  # noqa: E402
+import lt_check as terms  # noqa: E402
+import lt_check as verify  # noqa: E402
+import lt_intake as extract  # noqa: E402
+import lt_intake as segment  # noqa: E402
+import lt_output as st  # noqa: E402
+import lt_text as align  # noqa: E402
+from lt_text import split_sentences  # noqa: E402
 
 
 def errors(source, target, glossary=()):
@@ -36,6 +41,26 @@ class ProtectedTokens(unittest.TestCase):
         found = errors(self.SOURCE, self.GOOD.replace("0.9 MV/cm", "0.8 MV/cm"))
         self.assertEqual([f["kind"] for f in found], ["number"])
         self.assertIn("0.9", found[0]["message"])
+
+    def test_a_longer_unit_does_not_stand_in_for_the_unit(self):
+        self.assertTrue(any(f["kind"] == "unit" for f in warnings("The gap is 0.13 eV.", "能隙为 0.13 meV。")))
+        self.assertFalse(any(f["kind"] == "unit" for f in warnings("The gap is 0.13 eV.", "能隙为 0.13 eV。")))
+        self.assertFalse(any(f["kind"] == "unit" for f in warnings("The gap is 0.13 eV.", "能隙为 0.13 电子伏。")))
+        self.assertTrue(any(f["kind"] == "unit" for f in warnings("The length is 3 m.", "长度为 3 mm。")))
+
+    def test_unit_beside_number_handles_commas_and_scientific_notation(self):
+        self.assertFalse(any(f["kind"] == "unit" for f in warnings("The wavelength is 1,000 nm.", "波长为 1000 nm。")))
+        self.assertFalse(any(f["kind"] == "unit" for f in warnings("The gap is 1.5 × 10^-3 eV.", "能隙为 1.5 × 10^-3 eV。")))
+        self.assertTrue(any(f["kind"] == "unit" for f in warnings("The gap is 1.5 × 10^-3 eV.", "能隙为 1.5 × 10^-3 meV。")))
+
+    def test_math_superscript_and_algebraic_2m_are_not_citations_or_meters(self):
+        toks = invariants.extract("The dimension is d = 1 + 1/2 m(m - 1) and ms = \u00b3 2.")
+        self.assertFalse(any(t["kind"] == "citation" for t in toks), toks)
+        self.assertFalse(any(t.get("unit") == "m" for t in toks), toks)
+        # Real superscript citation after text and real meter unit still fire.
+        real = invariants.extract("Films grow on wafers\u00b3\u207b\u2075 with length 2 m.")
+        self.assertTrue(any(t["kind"] == "citation" and t["key"] == "3-5" for t in real))
+        self.assertTrue(any(t["kind"] == "number" and t.get("unit") == "m" for t in real))
 
     def test_lost_minus_sign(self):
         found = errors(self.SOURCE, self.GOOD.replace("\u221220", "20"))
@@ -97,6 +122,41 @@ class ProtectedTokens(unittest.TestCase):
         self.assertEqual(sorted(f["raw"] for f in found), ["CO2", "TiO2"])
         self.assertEqual(warnings("TiO2 nanoparticles absorb CO2 in 2D films.", "TiO2 纳米颗粒在二维薄膜中吸收 CO2。"), [])
 
+    def test_fig_and_table_uppercase_labels_are_not_acronym_warnings(self):
+        self.assertEqual(warnings("See FIG. 2 and TABLE I for details.", "详见图 2 和表 1。"), [])
+
+    def test_added_number_warning_catches_hallucinated_numbers_without_false_alarms(self):
+        # Fabricated number triggers number_added warn.
+        src = "The gap is 0.13 eV."
+        toks = invariants.extract(src)
+        added = [f for f in invariants.compare(toks, "能隙为 0.13 eV，温度达到 350 K。", source_text=src)
+                 if f["kind"] == "number_added"]
+        self.assertEqual(len(added), 1)
+        self.assertIn("350", added[0]["message"])
+        # Chinese scale conversion (1.5 million -> 150万), months (November -> 11月), English words (twenty-four -> 24),
+        # and Chinese-punctuated superscript citations (。³⁰,³⁴) do not false-alarm.
+        src2 = "In November 2024, we tested 1.5 million samples over twenty-four hours.\u00b3\u2070,\u00b3\u2074"
+        tgt2 = "2024年11月，我们在24小时内测试了150万个样品。\u00b3\u2070,\u00b3\u2074"
+        added2 = [f for f in invariants.compare(invariants.extract(src2), tgt2, source_text=src2)
+                  if f["kind"] == "number_added"]
+        self.assertEqual(added2, [])
+
+    def test_bracket_balance_and_tighter_masked_residue(self):
+        seg = {"id": "P010", "kind": "paragraph", "translate": True,
+               "text": "Restricted open-shell Kohn-Sham (ROKS) works well in practice.",
+               "sentences": ["Restricted open-shell Kohn-Sham (ROKS) works well in practice."]}
+        entries, _ = terms.parse_glossary_text("restricted open-shell Kohn-Sham => 限制性开壳层 Kohn-Sham\n")
+        matcher = terms.Matcher(entries)
+        # Locked glossary term in brackets is masked and does not trigger residue; balanced brackets pass.
+        ok = verify.check_segment(seg, "限制性开壳层 Kohn-Sham（restricted open-shell Kohn-Sham，ROKS）在实践中效果良好。",
+                                  matcher, "zh")
+        self.assertFalse(any(i["kind"] in ("residue", "bracket_balance") for i in ok["issues"]), ok["issues"])
+        # 5-word untranslated English phrase warns; unbalanced CJK/ASCII brackets warn.
+        bad = verify.check_segment(seg, "限制性开壳层 Kohn-Sham（ROKS) works very well in practice。", matcher, "zh")
+        kinds = {i["kind"] for i in bad["issues"]}
+        self.assertIn("residue", kinds)
+        self.assertIn("bracket_balance", kinds)
+
     def test_years_in_prose_are_not_citations(self):
         self.assertEqual(errors("Since 2019 the method spread; in November 2026 it was revised.",
                                 "自2019年起该方法得到推广；2026年11月作了修订。"), [])
@@ -115,6 +175,46 @@ class LogicCues(unittest.TestCase):
         self.assertEqual(len(found), 2)
         self.assertTrue(all(f["level"] == "warn" for f in found))
         self.assertEqual(invariants.negation_findings(source, "催化剂在100次循环后没有降解，除非温度超过80 \u00b0C。"), [])
+
+    def test_a_negation_in_another_sentence_does_not_cover_a_dropped_one(self):
+        source = "The cell did not fail. The voltage stayed at 3 V."
+        self.assertEqual(invariants.negation_findings(source, "电池没有失效。电压保持在 3 V。"), [])
+        found = invariants.negation_findings(source, "电池发生了失效。电压没有变化，保持在 3 V。")
+        self.assertTrue(any(f["cue"] == "negation" for f in found))
+
+    def test_a_limit_in_another_sentence_does_not_cover_a_dropped_one(self):
+        source = "The gap is less than 0.05 eV. The range is discussed below."
+        self.assertEqual([f for f in invariants.negation_findings(source, "能隙低于 0.05 eV。范围在下文讨论。")
+                          if f["cue"] == "less than"], [])
+        found = invariants.negation_findings(source, "能隙为 0.05 eV。结果在以下范围内讨论。")
+        self.assertTrue(any(f["cue"] == "less than" for f in found))
+
+    def test_dropped_negation_is_caught_when_sentence_counts_differ(self):
+        source = "The cell did not fail under load. The voltage stayed steady at 3 V throughout the test."
+        target = "电池在负载下发生了失效。电压保持稳定。整个测试期间没有偏离 3 V。"
+        found = invariants.negation_findings(source, target)
+        self.assertTrue(any(f["cue"] == "negation" for f in found))
+
+    def test_zh_to_en_refs_scale_and_negation_parity(self):
+        src = "如图 2a 和表 1 所示，式 (3) 在第 3.2 节中仅适用于不超过 150万 个样品，未出现退化。"
+        good = "As shown in Fig. 2a and Table 1, Eq. (3) in Section 3.2 applies only to up to 1.5 million samples without degradation."
+        toks = invariants.extract(src)
+        self.assertEqual([f for f in invariants.compare(toks, good, source_text=src) if f["level"] == "error"], [])
+        self.assertEqual(invariants.negation_findings(src, good, target_lang="en"), [])
+        # Dropping Table 1 or dropping negation/restriction is caught in ZH->EN.
+        bad_ref = good.replace(" and Table 1", "")
+        self.assertTrue(any(f["kind"] == "ref" for f in invariants.compare(toks, bad_ref, source_text=src)))
+        bad_neg = "As shown in Fig. 2a and Table 1, Eq. (3) in Section 3.2 applies to 1.5 million samples with degradation."
+        cues = {f["cue"] for f in invariants.negation_findings(src, bad_neg, target_lang="en")}
+        self.assertIn("negation", cues)
+        self.assertIn("restriction", cues)
+        # Non-negating compounds ("非常", "无论", "不超过" -> "up to") must not false-alarm.
+        self.assertEqual(
+            invariants.negation_findings("无论条件如何，该结果都非常显著，误差不超过 5%。",
+                                         "Regardless of conditions, the result is very significant with error up to 5%.",
+                                         target_lang="en"),
+            [],
+        )
 
 
 class Glossary(unittest.TestCase):
@@ -155,6 +255,21 @@ class Glossary(unittest.TestCase):
                    dict(source="band gap", target="带隙", note="", avoid=[], origin="case")]
         locked, report = terms.lock(entries)
         self.assertEqual(locked[0]["target"], "带隙")
+
+    def test_a_source_the_miner_did_not_propose_is_named(self):
+        blocks = extract.logical_from_text(
+            "# Density functional theory\n\nDensity functional theory predicts the band gap.\n", True)
+        segments, _, _ = segment.build_segments({"layout": False, "blocks": blocks}, "zh")
+        entries, _ = terms.parse_glossary_text(
+            "density functional theory => 密度泛函理论\nseniority => 年序\n")
+        self.assertEqual(terms.sources_not_proposed(entries, segments, []), ["seniority"])
+        case = [dict(source="seniority", target="年序", origin="case")]
+        self.assertEqual(terms.sources_not_proposed(entries, segments, case), [])
+        # A seed term that appears in the paper once is proposed by prepare and must not be flagged.
+        with_seed_term, _ = terms.parse_glossary_text("density functional theory => 密度泛函理论\nband gap => 带隙\n")
+        self.assertEqual(terms.sources_not_proposed(with_seed_term, segments, []), ["band gap"])
+        seed = [dict(source="band gap", target="带隙", origin="seed")]
+        self.assertEqual(terms.sources_not_proposed(with_seed_term, segments, [], seed), [])
 
     def test_matching_plural_hyphen_and_case(self):
         entries, _ = terms.parse_glossary_text("retrieval-augmented generation => 检索增强生成\n"
@@ -199,6 +314,38 @@ class Glossary(unittest.TestCase):
         self.assertEqual(text, "氧化石墨烯膜是稳定的。")
         self.assertEqual(results[0]["state"], "backfilled")
         self.assertEqual(changes, [{"term": "graphene oxide", "from": "石墨烯氧化物", "to": "氧化石墨烯"}])
+
+    def test_repeated_brackets_keep_first_strip_later_and_ignore_non_glossary(self):
+        entries, _ = terms.parse_glossary_text(
+            "graphene oxide => 氧化石墨烯\nreverse osmosis => 反渗透\nRAG => RAG\n")
+        segments = [
+            {"id": "P001", "kind": "paragraph", "translate": True, "sentences": ["Graphene oxide (GO) works."],
+             "text": "Graphene oxide (GO) works at Qualcomm Technologies, Inc. on LC-Inj-SQuAD."},
+            {"id": "P002", "kind": "paragraph", "translate": True, "sentences": ["Graphene oxide (GO) repeats."],
+             "text": "Graphene oxide (GO) repeats with RAG (Smith et al., 2024)."},
+            {"id": "P003", "kind": "paragraph", "translate": True, "sentences": ["Graphene oxide again."],
+             "text": "Graphene oxide again with reverse osmosis."},
+        ]
+        translations = {
+            "P001": "氧化石墨烯（graphene oxide，GO）在（Qualcomm Technologies, Inc.）的（LC-Inj-SQuAD）上有效。",
+            "P002": "氧化石墨烯（graphene oxide，GO）与（RAG）再次出现（Smith et al., 2024）。",
+            "P003": "氧化石墨烯（graphene oxide）再次与反渗透（reverse osmosis）配合。",
+        }
+        report = verify.check_all(segments, translations, entries, "zh")
+        by_id = {r["id"]: r for r in report["results"]}
+        # First occurrence kept verbatim (D19), and non-glossary brackets untouched.
+        self.assertIn("（graphene oxide，GO）", by_id["P001"]["translation"])
+        self.assertIn("（Qualcomm Technologies, Inc.）", by_id["P001"]["translation"])
+        self.assertIn("（LC-Inj-SQuAD）", by_id["P001"]["translation"])
+        self.assertEqual(by_id["P001"]["changes"], [])
+        # Second occurrence with GO in source keeps （GO） while dropping repeated English phrase; RAG and citation untouched.
+        self.assertIn("氧化石墨烯（GO）", by_id["P002"]["translation"])
+        self.assertNotIn("graphene oxide", by_id["P002"]["translation"])
+        self.assertIn("（RAG）", by_id["P002"]["translation"])
+        self.assertIn("（Smith et al., 2024）", by_id["P002"]["translation"])
+        # Third occurrence strips repeated （graphene oxide） completely while keeping first （reverse osmosis）.
+        self.assertEqual(by_id["P003"]["translation"], "氧化石墨烯再次与反渗透（reverse osmosis）配合。")
+        self.assertEqual(report["metrics"]["errors"], 0)
 
 
 class Alignment(unittest.TestCase):

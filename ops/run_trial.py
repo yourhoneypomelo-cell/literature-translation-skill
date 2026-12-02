@@ -94,15 +94,15 @@ def harness_command():
     return [node, script]
 
 
-def skill_fingerprint():
+def skill_fingerprint(skill=SKILL):
     """SHA-256 over the names and bytes of every file of the Skill, to tell which version a run used."""
     digest = hashlib.sha256()
     count = 0
-    for folder, dirs, files in os.walk(SKILL):
+    for folder, dirs, files in os.walk(skill):
         dirs[:] = sorted(d for d in dirs if d != "__pycache__")
         for name in sorted(files):
             path = os.path.join(folder, name)
-            digest.update(os.path.relpath(path, SKILL).replace("\\", "/").encode("utf-8"))
+            digest.update(os.path.relpath(path, skill).replace("\\", "/").encode("utf-8"))
             with open(path, "rb") as handle:
                 digest.update(handle.read())
             count += 1
@@ -159,8 +159,36 @@ def main():
     parser.add_argument("--prompt", help="task text, default the standard trial prompt; may use {input}, {work}, "
                                          "{output} and {skills}")
     parser.add_argument("--keep-temp", action="store_true", help="leave the trial folder in the temp directory")
+    parser.add_argument("--skill-dir", help="install this folder as the Skill instead of weekly-skill/, to run "
+                                            "another package on the same case; it is installed under the same "
+                                            "name, weekly-skill, as the platform does")
+    parser.add_argument("--records", help="folder that takes the record of the run, default trials/. Runs of "
+                                          "other packages belong elsewhere, so that trial_report does not "
+                                          "count them as runs of this Skill")
+    parser.add_argument("--provider", choices=["deepseek", "openai-compat"], default="deepseek",
+                        help="LLM provider route: default deepseek, or openai-compat for an OpenAI-compatible gateway")
+    parser.add_argument("--base-url", help="base URL for --provider openai-compat (e.g. https://host/v1)")
+    parser.add_argument("--model", help="model id (required for --provider openai-compat; default deepseek-flash)")
+    parser.add_argument("--api-key-env", default="TRIAL_API_KEY",
+                        help="environment variable holding the API key for --provider openai-compat")
+    parser.add_argument("--permission-mode", choices=["workspace-write", "danger-full-access"],
+                        default="workspace-write",
+                        help="dsh permission preset (default workspace-write; use danger-full-access when host "
+                             "headless console prevents Windows restricted-token powershell DLL init)")
     args = parser.parse_args()
 
+    skill = os.path.abspath(args.skill_dir) if args.skill_dir else SKILL
+    if args.arm == "skill" and not os.path.isfile(os.path.join(skill, "SKILL.md")):
+        print("run_trial: no SKILL.md in %s" % skill)
+        return 2
+    if args.provider == "openai-compat":
+        if not args.base_url or not args.model:
+            print("run_trial: --provider openai-compat requires --base-url and --model")
+            return 2
+        if not os.environ.get(args.api_key_env):
+            print("run_trial: environment variable %s is not set" % args.api_key_env)
+            return 2
+    runs = os.path.abspath(args.records) if args.records else RUNS
     name = args.name or "%s-%s" % (args.case, args.arm)
     case_dir = os.path.join(CASES, args.case)
     if not os.path.isfile(os.path.join(case_dir, "meta.json")):
@@ -169,8 +197,8 @@ def main():
     with open(os.path.join(case_dir, "meta.json"), encoding="utf-8") as handle:
         meta = json.load(handle)
 
-    limit = floor()
-    before = balance()
+    limit = floor() if args.provider == "deepseek" else None
+    before = balance() if args.provider == "deepseek" else None
     if limit is not None:
         if before is None:
             print("run_trial: a spending cap is set in trials/budget.json but the balance cannot be read")
@@ -196,16 +224,42 @@ def main():
         shutil.copy2(os.path.join(case_dir, material), os.path.join(paths["input"], material))
     shutil.copy2(os.path.join(ROOT, meta["paper"]), os.path.join(paths["input"], "paper.pdf"))
     if args.arm == "skill":
-        shutil.copytree(SKILL, os.path.join(paths["skills"], "weekly-skill"),
+        shutil.copytree(skill, os.path.join(paths["skills"], "weekly-skill"),
                         ignore=shutil.ignore_patterns("__pycache__"))
     with open(os.path.join(harness, "bin", "python3.cmd"), "w", encoding="ascii", newline="\r\n") as handle:
         handle.write('@echo off\n"%s" %%*\n' % sys.executable)
     patch = os.path.join(harness, "trial.patch.yml")
     skill_dirs = "['%s']" % paths["skills"] if args.arm == "skill" else "[]"
+    endpoint = args.base_url.rstrip("/") if args.provider == "openai-compat" else MESSAGES_ENDPOINT
+    model_name = args.model or "deepseek-flash"
     with open(patch, "w", encoding="utf-8", newline="\n") as handle:
         handle.write("- id: skill-filesystem\n  config:\n    includeDefaultRoots: false\n"
                      "    customSkillDirs: %s\n" % skill_dirs)
-        handle.write("- id: llm-deepseek\n  config:\n    maxTokens: %d\n" % args.max_tokens)
+        if args.provider == "openai-compat":
+            handle.write(
+                "- id: llm-pi-ai\n"
+                "  config:\n"
+                "    providers:\n"
+                "      custom-gateway:\n"
+                "        apiKeyEnv: %s\n"
+                "        api: openai-completions\n"
+                "        baseURL: '%s'\n"
+                "        defaultContextWindow: 131072\n"
+                "        defaultMaxTokens: %d\n"
+                "        compat:\n"
+                "          supportsStore: false\n"
+                "          supportsDeveloperRole: false\n"
+                "          maxTokensField: max_tokens\n"
+                "        models:\n"
+                "          - id: '%s'\n"
+                "            maxTokens: %d\n"
+                "- id: agent-default-model\n"
+                "  config:\n"
+                "    provider: custom-gateway\n"
+                "    model: '%s'\n"
+                % (args.api_key_env, endpoint, args.max_tokens, model_name, args.max_tokens, model_name))
+        else:
+            handle.write("- id: llm-deepseek\n  config:\n    maxTokens: %d\n" % args.max_tokens)
         handle.write("- id: session-persistence-jsonl\n  config:\n    root: '%s'\n"
                      % os.path.join(harness, "sessions"))
 
@@ -213,7 +267,8 @@ def main():
     env["LT_INPUT_DIR"] = paths["input"]
     env["LT_WORK_DIR"] = paths["work"]
     env["LT_OUTPUT_DIR"] = paths["output"]
-    env["DEEPSEEK_BASE_URL"] = MESSAGES_ENDPOINT
+    if args.provider == "deepseek":
+        env["DEEPSEEK_BASE_URL"] = MESSAGES_ENDPOINT
     env["DSH_AGENTS_HOME"] = os.path.join(harness, "agents-home")
     # The sandbox labels a folder of its own under the temp directory, so that needs full control as well.
     env["TEMP"] = env["TMP"] = os.path.join(harness, "tmp")
@@ -223,24 +278,27 @@ def main():
     env["PYTHONDONTWRITEBYTECODE"] = "1"
 
     prompt = (args.prompt or PROMPT).format(**paths)
-    fingerprint, skill_files = skill_fingerprint()
+    fingerprint, skill_files = skill_fingerprint(skill)
     record = {
         "name": name, "case": args.case, "arm": args.arm, "case_title": meta.get("title"),
+        "provider": args.provider, "model": model_name,
         "prompt": prompt, "limits": {"seconds": args.max_seconds, "requests": args.max_requests,
                                      "tokens_per_response": args.max_tokens},
-        "skill": {"sha256": fingerprint, "files": skill_files} if args.arm == "skill" else None,
+        "skill": {"sha256": fingerprint, "files": skill_files,
+                  "from": "weekly-skill" if skill == SKILL else os.path.relpath(skill, ROOT).replace("\\", "/")}
+        if args.arm == "skill" else None,
         "environment": {
             "platform": sys.platform, "shell_tool": "Windows PowerShell 5.1 (the platform uses bash)",
             "python3": "shim that starts " + os.path.basename(sys.executable),
             "paths": "input, app\\work, app\\output and skills under %s; named in the prompt and in LT_*_DIR; "
-                     "the agent starts in app, sandbox mode workspace-write" % root,
+                     "the agent starts in app, sandbox mode %s" % (root, args.permission_mode),
             "skills_visible": "weekly-skill and the harness's own diagnose-windows-sandbox-acl"
                               if args.arm == "skill" else "only the harness's own diagnose-windows-sandbox-acl",
-            "endpoint": MESSAGES_ENDPOINT,
+            "endpoint": endpoint,
         },
         "started_at": now(), "balance_before": before, "cpu_load_start": cpu_load(),
     }
-    out_dir = os.path.join(RUNS, name)
+    out_dir = os.path.join(runs, name)
     shutil.rmtree(out_dir, ignore_errors=True)
     os.makedirs(out_dir)
     events_path = os.path.join(out_dir, "events.jsonl")
@@ -251,7 +309,8 @@ def main():
     version = subprocess.run(harness_command() + ["--version"], capture_output=True, text=True, env=env)
     record["environment"]["dsh"] = version.stdout.strip()
     # --patch is a flag of the launcher and has to come before the first flag of the headless app.
-    command = harness_command() + ["headless", "--patch", patch, "--json", "--approval-policy", "never", "-"]
+    command = harness_command() + ["headless", "--patch", patch, "--json",
+                                   "--permission-mode", args.permission_mode, "--approval-policy", "never", "-"]
     started = time.time()
     with open(stderr_path, "wb") as errors:
         # The agent starts in <trial>\app, so that the sandbox lets it write both app\work and app\output.
@@ -337,8 +396,11 @@ def main():
                                      skipped, "session"),
     }
     record["not_copied"] = skipped
-    time.sleep(3)  # the balance lags behind the last request
-    after = balance()
+    if args.provider == "deepseek":
+        time.sleep(3)  # the balance lags behind the last request
+        after = balance()
+    else:
+        after = None
     record["balance_after"] = after
     record["cost_cny"] = round(before - after, 4) if before is not None and after is not None else None
     with open(os.path.join(out_dir, "run.json"), "w", encoding="utf-8", newline="\n") as handle:

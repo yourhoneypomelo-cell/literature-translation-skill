@@ -1,5 +1,17 @@
-"""Text helpers: normalization, language guess, sentence splitting and small utilities."""
+"""Text normalization, language detection, sentence splitting, and DP sentence alignment.
+
+Only the Python standard library is required.
+"""
+import math
 import re
+
+__version__ = "1.2.0"
+SKILL_NAME = "weekly-skill"
+
+
+# ===========================================================================
+# textutil: normalization, language detection, sentence splitting
+# ===========================================================================
 
 LIGATURES = {
     "\ufb00": "ff", "\ufb01": "fi", "\ufb02": "fl", "\ufb03": "ffi", "\ufb04": "ffl",
@@ -140,7 +152,7 @@ _SENTENCE_STARTERS = {
 _SUPER_RUN = "\u2070\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079\u207b\u207a"
 _EN_BOUNDARY_RE = re.compile(
     r"([.!?]+)([\"'\u201d\u2019)\]]*(?:[" + _SUPER_RUN + r"][" + _SUPER_RUN + r",]*)?(?:\[[\d,\-\u2013 ]+\])?)"
-    r"(\s+)(?=[\"'\u201c\u2018(\[]*[A-Z0-9\u0391-\u03a9])")
+    r"(\s+)(?=(?:[\"'\u201c\u2018(\[]*[A-Z0-9\u0391-\u03a9]|\((?:[ivx]{1,4}|[a-z])\)\s|\[[A-Za-z][A-Za-z0-9_\-]{0,15}\]))")
 _ZH_BOUNDARY_RE = re.compile(r"([\u3002\uff01\uff1f!?]+[\u201d\u2019\u300d\u300f\uff09)\]\u3011]*)")
 _WORD_BEFORE_RE = re.compile(r"([A-Za-z][A-Za-z.]*)$")
 
@@ -264,7 +276,12 @@ HYPHEN_PREFIXES = {
     "self", "well", "high", "low", "long", "short", "two", "three", "four", "five", "six", "first", "second",
     "third", "cross", "non", "state", "real", "large", "small", "fine", "full", "half", "single", "double",
     "multi", "many", "all", "post", "pre", "quasi", "semi", "near", "far", "open", "closed", "in", "on",
-    "off", "out", "up", "down", "top", "bottom", "back", "front", "room", "time", "space", "zero", "one",
+    "off", "out", "up", "down", "top", "bottom", "back", "front", "room", "time", "space", "zero", "one", "per",
+}
+_HYPHEN_SUFFIXES = {
+    "based", "style", "level", "free", "wide", "like", "driven", "aware", "guided", "specific", "dependent",
+    "induced", "mediated", "assisted", "related", "oriented", "scale", "term", "order", "step", "stage",
+    "dimensional", "exploiting", "preserving", "returning", "returned", "using",
 }
 CLOSED_COMPOUNDS = {
     "understand", "understanding", "understood", "without", "within", "however", "moreover", "therefore",
@@ -288,6 +305,8 @@ CLOSED_COMPOUNDS = {
     "inside", "outside", "beside", "besides", "anything", "everything", "nothing", "something", "sometimes",
     "anywhere", "everywhere", "moreover", "notwithstanding", "nowadays", "whatever", "whenever", "wherever",
     "albeit", "henceforth", "hereafter", "inasmuch", "insofar", "whereupon", "wherein",
+    "perform", "performed", "performing", "performance", "performances", "percent", "percentage", "perfect",
+    "period", "periodic", "permanent", "permit", "permits", "permitted", "persist", "persuade", "perceive",
 }
 
 
@@ -309,8 +328,16 @@ def dehyphenate(left, right, vocab):
         keep = True                      # the compound is written with a hyphen elsewhere in the text
     elif joined in CLOSED_COMPOUNDS or joined in vocab:
         keep = False                     # the joined word is a known word
+    elif len(head) == 1 and len(second) >= 3:
+        keep = True                      # "d-" + "electrons", "n-" + "type"
+    elif head.isupper() and len(head) >= 2:
+        keep = True                      # "RAG-" + "style", "LLM-" + "based"
+    elif head.lower() == "on" and second == "top":
+        keep = True                      # "on-" + "top"
+    elif second in _HYPHEN_SUFFIXES and len(head) >= 2:
+        keep = True                      # "format-" + "exploiting", "sample-" + "level"
     elif head.lower() in HYPHEN_PREFIXES and second in vocab:
-        keep = True                      # "low-" + "power"
+        keep = True                      # "low-" + "power", "per-" + "sample"
     elif len(head) >= 4 and len(second) >= 4 and head.lower() in vocab and second in vocab:
         keep = True                      # "energy-" + "efficient"
     if keep:
@@ -327,10 +354,24 @@ def join_lines(texts, vocab=()):
             continue
         if not out:
             out = piece
+        elif out.endswith("-") and re.search(r"[A-Za-z]-$", out) and re.match(r"^(?:and|or|nor)\b", piece):
+            out = out + " " + piece      # suspended hyphen: "singlet-" + "and triplet"
         elif out.endswith("-") and re.search(r"[A-Za-z]-$", out) and piece[:1].islower():
             out = dehyphenate(out, piece, vocab)
         elif out.endswith("-") and re.search(r"[A-Za-z0-9]-$", out) and (piece[:1].isupper() or piece[:1].isdigit()):
-            out = out + piece            # "CSF-" + "ROKS": a hyphenated name split at the line end
+            left_caps = re.search(r"\b([A-Z]{2,})-$", out)
+            right_caps = re.match(r"^([A-Z]{2,})\b", piece)
+            if left_caps and right_caps and (left_caps.group(1) + right_caps.group(1)).lower() in vocab and \
+                    (left_caps.group(1) + "-" + right_caps.group(1)).lower() not in vocab:
+                out = out[:-1] + piece   # broken acronym such as "SI-" + "GIR" -> "SIGIR"
+            else:
+                out = out + piece        # "CSF-" + "ROKS": a hyphenated name split at the line end
+        elif out.endswith(".-") and piece[:1].isupper():
+            out = out + piece            # hyphenated initials such as "G. K.-" + "L."
+        elif out.endswith("\u2013") and re.search(r"[A-Za-z0-9]\u2013$", out) and re.match(r"^[A-Za-z0-9]", piece):
+            out = out + piece            # en-dash compound or page range: "Clebsch–Gordan", "2309–2322"
+        elif re.search(r"(?:https?://|//[\w.\-]+/)\S*[/.:\-_]$", out):
+            out = out + piece            # URL wrapped at a slash, dot or dash
         elif out.endswith(("\u2010", "\u2011")) and piece[:1].islower():
             out = out[:-1] + piece
         elif cjk_count(out[-1:]) and cjk_count(piece[:1]):
@@ -343,14 +384,124 @@ def join_lines(texts, vocab=()):
 def vocabulary(lines):
     """Words of four letters or more, and hyphenated compounds, that the text itself writes out."""
     vocab = set()
+    prev_cut = False
     for text in lines:
         body = text.rstrip()
         cut = body.endswith("-")
-        tokens = re.findall(r"[A-Za-z]{4,}", body)
+        scan = re.sub(r"^\s*[a-z]+", "", body) if prev_cut else body
+        tokens = re.findall(r"[A-Za-z]{4,}", scan)
         if cut and tokens:
             tokens = tokens[:-1]
         for token in tokens:
             vocab.add(token.lower())
-        for pair in re.findall(r"\b([A-Za-z]{2,})-([a-z]{2,})\b", body):
+        for pair in re.findall(r"\b([A-Za-z]{2,})-([a-z]{2,})\b", scan):
             vocab.add(pair[0].lower() + "-" + pair[1])
+        prev_cut = cut
     return vocab
+
+
+# ===========================================================================
+# align: sentence alignment inside one paragraph pair
+# ===========================================================================
+
+BEADS = (
+    (1, 1, 0.0),
+    (1, 2, 2.3), (2, 1, 2.3),
+    (2, 2, 4.2),
+    (1, 3, 3.6), (3, 1, 3.6),
+    (1, 0, 5.6), (0, 1, 5.6),
+)
+_ANCHOR_RE = re.compile(r"\d+(?:\.\d+)?|[A-Za-z][A-Za-z0-9\-]{2,}")
+_VARIANCE = 9.0
+
+
+def _length(text):
+    return max(1, len(re.sub(r"\s+", "", text)))
+
+
+def _anchors(text, keep_words):
+    found = set()
+    for token in _ANCHOR_RE.findall(text):
+        if token[0].isdigit():
+            found.add(token)
+        elif keep_words:
+            found.add(token.lower())
+    return found
+
+
+def _length_cost(src_len, tgt_len, ratio):
+    if src_len == 0 and tgt_len == 0:
+        return 0.0
+    mean = (src_len + tgt_len / ratio) / 2.0
+    delta = (tgt_len - src_len * ratio) / math.sqrt(max(1.0, mean) * _VARIANCE * ratio * ratio)
+    tail = 1.0 - 0.5 * (1.0 + math.erf(abs(delta) / math.sqrt(2.0)))
+    return -math.log(max(2.0 * tail, 1e-12))
+
+
+def align(source_sentences, target_sentences):
+    """Align two lists of sentences.
+
+    Returns {"beads": [{"src": [1], "tgt": [1, 2]}, ...], "confidence": "high" | "medium" | "low"}.
+    Sentence numbers start at 1.
+    """
+    n = len(source_sentences)
+    m = len(target_sentences)
+    if n == 0 or m == 0:
+        return {"beads": [{"src": list(range(1, n + 1)), "tgt": list(range(1, m + 1))}] if (n or m) else [],
+                "confidence": "low"}
+    src_len = [_length(s) for s in source_sentences]
+    tgt_len = [_length(s) for s in target_sentences]
+    ratio = float(sum(tgt_len)) / float(sum(src_len))
+    ratio = min(max(ratio, 0.05), 20.0)
+    # Words in Latin letters inside the translation are names, abbreviations or identifiers that
+    # were kept; they anchor a target sentence to the source sentence that holds the same word.
+    target_words = set()
+    for sentence in target_sentences:
+        target_words |= _anchors(sentence, True)
+    src_anchor = []
+    for sentence in source_sentences:
+        anchors = _anchors(sentence, True)
+        src_anchor.append({a for a in anchors if a[0].isdigit() or a in target_words})
+    tgt_anchor = [_anchors(s, True) for s in target_sentences]
+    infinity = float("inf")
+    cost = [[infinity] * (m + 1) for _ in range(n + 1)]
+    back = [[None] * (m + 1) for _ in range(n + 1)]
+    cost[0][0] = 0.0
+    for i in range(n + 1):
+        for j in range(m + 1):
+            if cost[i][j] == infinity:
+                continue
+            for di, dj, penalty in BEADS:
+                ni, nj = i + di, j + dj
+                if ni > n or nj > m:
+                    continue
+                s_len = sum(src_len[i:ni])
+                t_len = sum(tgt_len[j:nj])
+                step = _length_cost(s_len, t_len, ratio) + penalty
+                if di and dj:
+                    s_anchor = set().union(*src_anchor[i:ni])
+                    t_anchor = set().union(*tgt_anchor[j:nj])
+                    shared = len(s_anchor & t_anchor)
+                    lost = len(s_anchor - t_anchor)
+                    step -= min(4.0, 0.9 * shared)
+                    step += min(3.0, 0.6 * lost)
+                total = cost[i][j] + step
+                if total < cost[ni][nj]:
+                    cost[ni][nj] = total
+                    back[ni][nj] = (i, j)
+    beads = []
+    i, j = n, m
+    while (i, j) != (0, 0) and back[i][j] is not None:
+        pi, pj = back[i][j]
+        beads.append({"src": list(range(pi + 1, i + 1)), "tgt": list(range(pj + 1, j + 1))})
+        i, j = pi, pj
+    beads.reverse()
+    if not beads:
+        beads = [{"src": list(range(1, n + 1)), "tgt": list(range(1, m + 1))}]
+    if any(not bead["src"] or not bead["tgt"] for bead in beads):
+        confidence = "low"
+    elif all(len(bead["src"]) == 1 and len(bead["tgt"]) == 1 for bead in beads):
+        confidence = "high"
+    else:
+        confidence = "medium"
+    return {"beads": beads, "confidence": confidence}

@@ -18,8 +18,10 @@ import unittest
 from tests import helpers
 from tests.helpers import read_json, run_lt, translation_file, write
 
-from ltlib import extract, invariants, terms  # noqa: E402
-from ltlib.textutil import words  # noqa: E402
+import lt_check as invariants  # noqa: E402
+import lt_check as terms  # noqa: E402
+import lt_intake as extract  # noqa: E402
+from lt_text import words  # noqa: E402
 
 SAMPLES = os.path.join(helpers.ROOT, "samples")
 PAPER_A = "arxiv-2611.34188v1.pdf"      # two columns, citations by author and year, tables
@@ -251,9 +253,14 @@ class CleanRun(unittest.TestCase):
 
     def test_what_is_not_translated_is_kept_and_named(self):
         references = [s for s in self.segments if s["kind"] == "reference"]
-        self.assertGreaterEqual(len(references), 90)
+        self.assertGreaterEqual(len(references), 45)
+        self.assertLessEqual(len(references), 55)
+        self.assertTrue(all(s["page"] <= 11 for s in references))
         self.assertFalse(any(s["translate"] for s in references))
         self.assertTrue(all(s["why_not"] for s in references))
+        # Appendix sections after the reference list (pages 12-14) are body text, not references (F15/T20).
+        appendix = [s for s in self.segments if s["page"] >= 12 and s["translate"]]
+        self.assertGreaterEqual(len(appendix), 45)
         # The sideways preprint stamp of page 1 is taken out and listed, not lost.
         self.assertTrue(any(item["text"].startswith("arXiv:2611.34188v1") and item["page"] == 1
                             for item in self.dropped))
@@ -527,10 +534,10 @@ class BudgetAndRecovery(unittest.TestCase):
         metrics = result["verification"]["metrics"]
         done = len(self.batches[0]["ids"])
         self.assertGreaterEqual(len(self.batches), 5)
-        self.assertEqual((metrics["segments_in_scope"], metrics["segments_translated"]), (104, done))
+        self.assertEqual((metrics["segments_in_scope"], metrics["segments_translated"]), (151, done))
         self.assertEqual(result["status"], "partial")
         detail = result["status_detail"]
-        self.assertIn("104 段中已译 %d 段" % done, detail["reason"])
+        self.assertIn("151 段中已译 %d 段" % done, detail["reason"])
         self.assertIn(self.batches[1]["ids"][0], detail["handover"])
         self.assertIn("lt.py\" next", detail["handover"])
         self.assertIn("lt.py\" finalize", detail["handover"])
@@ -541,7 +548,7 @@ class BudgetAndRecovery(unittest.TestCase):
     def test_running_prepare_again_keeps_what_was_translated(self):
         self.assertEqual(self.again["code"], 0, self.again["text"])
         done = len(self.batches[0]["ids"])
-        self.assertIn("104 段中已译 %d 段" % done, self.kept["text"])
+        self.assertIn("151 段中已译 %d 段" % done, self.kept["text"])
         self.assertIn("未完成批次：2", self.kept["text"])
         self.assertEqual(self.kept["result"]["verification"]["metrics"]["segments_translated"], done)
         state = self.run_.work("state.json")
@@ -572,9 +579,47 @@ class BudgetAndRecovery(unittest.TestCase):
         self.assertIn("未译段落", detail["handover"])
         self.assertGreater(self.result["skill_output"]["timing"]["elapsed_s"], 700)
         self.assertIn("人工接管位置", self.finalize["text"])
+        self.assertIn("结果摘要：共 ", self.finalize["text"])
+        self.assertIn("uncertainty 共 ", self.finalize["text"])
         self.assertEqual(os.listdir(self.run_.output_dir), ["result.json"])
         for name in ("bilingual.md", "verification_report.md"):
             self.assertTrue(os.path.isfile(os.path.join(self.run_.work_dir, "reports", name)), name)
+
+    def test_request_budget_stops_batches_from_script_call_count_alone(self):
+        run = Run("req-budget", PAPER_A, task="# 任务\n\n请把 paper.pdf 全文翻译成中文。\n")
+        run.lt("prepare")
+        run.set_glossary(AGENT_GLOSSARY)
+        run.translate(batches=1)
+        # Normal mid-run call count (e.g. ROKS 15 calls -> est 36) stays well below soft stop (48).
+        state_path = os.path.join(run.work_dir, "state.json")
+        state = helpers.read_json(state_path)
+        state["calls"] = 14
+        helpers.write(state_path, json.dumps(state, ensure_ascii=False))
+        normal = run.lt("status")
+        self.assertIn("估计请求约 36/64 次", normal["text"])
+        self.assertNotIn("⚠", normal["text"])
+        self.assertNotIn("⛔", normal["text"])
+        # Soft stop at calls=21 -> est=48/64 (elapsed time is still <100 s): prints warning AND current batch.
+        state = helpers.read_json(state_path)
+        state["calls"] = 20
+        helpers.write(state_path, json.dumps(state, ensure_ascii=False))
+        soft = run.lt("next")
+        self.assertIn("⚠", soft["text"])
+        self.assertIn("48/64 次请求", soft["text"])
+        self.assertIn("@@ P", soft["text"])
+        # Hard stop at calls=25 -> est=56/64: refuses to print another batch and directs check/next to finalize.
+        state = helpers.read_json(state_path)
+        state["calls"] = 24
+        helpers.write(state_path, json.dumps(state, ensure_ascii=False))
+        hard = run.lt("next")
+        self.assertIn("⛔", hard["text"])
+        self.assertIn("56/64 次请求", hard["text"])
+        self.assertIn("剩余批次不再输出。请立刻运行", hard["text"])
+        self.assertNotIn("@@ P", hard["text"])
+        late_check = run.lt("check")
+        self.assertNotIn("需要修正的段落", late_check["text"])
+        self.assertNotIn("继续翻译请运行", late_check["text"])
+        self.assertIn("finalize", late_check["text"])
 
 
 @unittest.skipUnless(PDF_READY, "no tool on this machine reads the text layer of a PDF")

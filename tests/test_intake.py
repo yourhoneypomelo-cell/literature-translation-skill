@@ -11,8 +11,11 @@ from unittest import mock
 from tests import helpers
 from tests.helpers import HAVE_FITZ, make_case, read_json, run_lt, scratch, write
 
-from ltlib import case as caselib  # noqa: E402
-from ltlib import extract, segment, terms, textutil  # noqa: E402
+import lt_check as terms  # noqa: E402
+import lt_intake as extract  # noqa: E402
+import lt_intake as segment  # noqa: E402
+import lt_output as caselib  # noqa: E402
+import lt_text as textutil  # noqa: E402
 
 
 class SentenceSplitting(unittest.TestCase):
@@ -138,6 +141,136 @@ class TwoColumnPdf(unittest.TestCase):
         self.assertEqual(len(references), 4)
         self.assertTrue(all(not r["translate"] for r in references))
         self.assertTrue(references[0]["text"].startswith("[1] A. Author"))
+
+    def test_prose_after_the_reference_list_is_translated(self):
+        text = ("# Paper\n\nThe introduction states the measurement and the method used for it.\n\n"
+                "## References\n\n[1] A. Author, J. Test 1, 2 (2020).\n\n"
+                "## A. Additional results\n\n"
+                "The appendix reports a second measurement of the same sample under a different load, "
+                "and the value stays within 0.13 eV of the first one across every trial that was run.\n")
+        segments, _, _ = segment.build_segments(
+            {"layout": False, "blocks": extract.logical_from_text(text, True)}, "zh")
+        reference = next(s for s in segments if s["text"].startswith("[1]"))
+        appendix = next(s for s in segments if s["text"].startswith("The appendix"))
+        self.assertEqual(reference["kind"], "reference")
+        self.assertFalse(reference["translate"])
+        self.assertEqual(appendix["kind"], "paragraph")
+        self.assertTrue(appendix["translate"])
+
+    def test_wrapped_reference_line_without_year_stays_in_references(self):
+        text = ("# Paper\n\nIntroduction text here.\n\n"
+                "## References\n\n"
+                "[1] A. Author, J. Test 1, 2 (2020).\n\n"
+                "A very long wrapped paper title that continues onto its own block without carrying a year or "
+                "journal marker even though it sits right between two regular bibliographic entries in the list.\n\n"
+                "[2] B. Writer, Proc. Conf. 3, 4 (2021).\n\n"
+                "## A. Appendix Details\n\n"
+                "This appendix describes the experimental protocol in full detail for every trial conducted.\n")
+        segments, _, _ = segment.build_segments(
+            {"layout": False, "blocks": extract.logical_from_text(text, True)}, "zh")
+        wrapped = next(s for s in segments if s["text"].startswith("A very long wrapped"))
+        ref2 = next(s for s in segments if s["text"].startswith("[2]"))
+        appendix = next(s for s in segments if s["text"].startswith("This appendix"))
+        self.assertEqual(wrapped["kind"], "reference")
+        self.assertFalse(wrapped["translate"])
+        self.assertEqual(ref2["kind"], "reference")
+        self.assertEqual(appendix["kind"], "paragraph")
+        self.assertTrue(appendix["translate"])
+
+    def test_real_papers_keep_references_and_separate_appendix_without_figure_label_headings(self):
+        mine_path = os.path.join(helpers.ROOT, "samples", "arxiv-2611.34188v1.pdf")
+        roks_path = os.path.join(helpers.ROOT, "samples", "arxiv-2611.29520v1.pdf")
+        if os.path.isfile(mine_path):
+            mine, _, _ = segment.build_segments(extract.extract_document(mine_path), "zh")
+            mine_refs = [s for s in mine if s["kind"] == "reference"]
+            self.assertGreaterEqual(len(mine_refs), 45)
+            self.assertTrue(all(s["page"] <= 11 for s in mine_refs))
+            app_heading = next((s for s in mine if s["text"].startswith("A LC-Inj-SQuAD")), None)
+            self.assertIsNotNone(app_heading)
+            self.assertEqual(app_heading["kind"], "heading")
+            self.assertTrue(app_heading["translate"])
+            self.assertGreaterEqual(sum(1 for s in mine if s["page"] >= 12 and s["translate"]), 45)
+        if os.path.isfile(roks_path):
+            roks, _, _ = segment.build_segments(extract.extract_document(roks_path), "zh")
+            self.assertGreaterEqual(sum(1 for s in roks if s["kind"] == "reference"), 70)
+            self.assertEqual(sum(1 for s in roks if s["page"] >= 15 and s["translate"]), 0)
+            self.assertFalse(any(s["kind"] == "heading" and s["text"] == "N N" for s in roks))
+
+    def test_pdftotext_bbox_keeps_titles_numbered_headings_and_compact_paragraphs(self):
+        if not extract.shutil.which("pdftotext"):
+            self.skipTest("pdftotext not installed")
+        mine_path = os.path.join(helpers.ROOT, "samples", "arxiv-2611.34188v1.pdf")
+        roks_path = os.path.join(helpers.ROOT, "samples", "arxiv-2611.29520v1.pdf")
+        if os.path.isfile(mine_path):
+            mine, _, _ = segment.build_segments(extract._pdf_pdftotext_bbox(mine_path, None, None), "zh")
+            titles = [s["text"] for s in mine if s["kind"] == "title"]
+            heads = [s["text"] for s in mine if s["kind"] == "heading"]
+            self.assertTrue(any(t.startswith("MINE: A Training-Free Defense") for t in titles))
+            for expected in ("1 Introduction", "2 Related Work", "3 Our Method", "3.1 Problem Setup"):
+                self.assertIn(expected, heads)
+            self.assertLessEqual(sum(1 for s in mine if s["kind"] == "paragraph"), 150)
+        if os.path.isfile(roks_path):
+            roks, _, _ = segment.build_segments(extract._pdf_pdftotext_bbox(roks_path, None, None), "zh")
+            titles = [s["text"] for s in roks if s["kind"] == "title"]
+            heads = [s["text"] for s in roks if s["kind"] == "heading"]
+            self.assertTrue(any(t.startswith("Restricted open-shell Kohn") for t in titles))
+            for expected in ("I. INTRODUCTION", "II. BACKGROUND THEORY", "A. The ROKS formalism", "V. RESULTS"):
+                self.assertIn(expected, heads)
+            self.assertLessEqual(sum(1 for s in roks if s["kind"] == "paragraph"), 160)
+
+    def test_cmex_stacked_math_column_prior_and_footnotes_on_real_pdfs(self):
+        mine_path = os.path.join(helpers.ROOT, "samples", "arxiv-2611.34188v1.pdf")
+        roks_path = os.path.join(helpers.ROOT, "samples", "arxiv-2611.29520v1.pdf")
+        if os.path.isfile(roks_path):
+            roks, dropped, _ = segment.build_segments(extract.extract_document(roks_path), "zh")
+            joined = "\n".join(s["text"] for s in roks)
+            self.assertIn("(m\u22121, 1)", joined)
+            self.assertIn("(m\u22121, 2)", joined)
+            self.assertIn("2^{m\u22121}", joined)
+            self.assertIn("v1 = \u22121, the constraint 1 = \u2211", joined)
+            self.assertIn("d = 1 + 1/2 m(m \u22121)", joined)
+            self.assertIn("ms = 3/2", joined)
+            self.assertFalse(any(d["page"] == 8 and d["text"].strip() == "3" for d in dropped))
+        if os.path.isfile(mine_path):
+            mine, _, _ = segment.build_segments(extract.extract_document(mine_path), "zh")
+            joined = "\n".join(s["text"] for s in mine)
+            self.assertIn("\u2206^{n\u22121}", joined)
+            self.assertIn("\u00b9 https://deploymentsafety.openai.com/gpt-5-4-thinking", joined)
+            self.assertIn("\u00b2 We also report clean accuracy", joined)
+            self.assertNotIn("2We", joined)
+            self.assertNotIn("in-ject", joined)
+            self.assertNotIn("in-frastructure", joined)
+            p13_heads = [s["text"] for s in mine if s["page"] == 13 and s["kind"] == "heading"]
+            self.assertTrue(p13_heads[:3] == ["B Full Per-Attack Main Results", "C Adaptive Attack Details",
+                                              "D InjecAgent Details"], p13_heads)
+
+    def test_dehyphenation_and_dash_url_joining(self):
+        lines = [
+            "Each sample was evaluated separately.",
+            "We in-", "ject the text into the in-", "frastructure to measure the differ-", "ence.",
+            "The model achieves strong per-", "formance with low per-", "sample latency and RAG-", "style prompts.",
+            "Using format-", "exploiting attacks on on-", "top functionals and d-", "electrons.",
+            "Both singlet-", "and triplet states use Clebsch\u2013", "Gordan factors on pages 2309\u2013", "2322.",
+            "Code at https://github.", "com/example/repo and SIGIR paper ACM SI-", "GIR with CSF-", "ROKS.",
+        ]
+        vocab = textutil.vocabulary(lines)
+        self.assertNotIn("ject", vocab)
+        self.assertNotIn("frastructure", vocab)
+        self.assertNotIn("ence", vocab)
+        self.assertEqual(textutil.join_lines(["We in-", "ject into in-", "frastructure."], vocab),
+                         "We inject into infrastructure.")
+        self.assertEqual(textutil.join_lines(["measure differ-", "ence and per-", "formance."], vocab),
+                         "measure difference and performance.")
+        self.assertEqual(textutil.join_lines(["low per-", "sample RAG-", "style format-", "exploiting"], vocab),
+                         "low per-sample RAG-style format-exploiting")
+        self.assertEqual(textutil.join_lines(["on-", "top d-", "electrons singlet-", "and triplet"], vocab),
+                         "on-top d-electrons singlet- and triplet")
+        self.assertEqual(textutil.join_lines(["Clebsch\u2013", "Gordan 2309\u2013", "2322"], vocab),
+                         "Clebsch\u2013Gordan 2309\u20132322")
+        self.assertEqual(textutil.join_lines(["https://github.", "com/example/repo"], vocab),
+                         "https://github.com/example/repo")
+        self.assertEqual(textutil.join_lines(["ACM SI-", "GIR and CSF-", "ROKS"], vocab),
+                         "ACM SIGIR and CSF-ROKS")
 
     def test_sentences_of_the_abstract(self):
         abstract = self.find("Layered oxide cathodes lose capacity")
@@ -312,6 +445,76 @@ class LogicalSources(unittest.TestCase):
         self.assertEqual([s["source_ref"] for s in segments], ["s1", "s2"])
         self.assertEqual(segments[0]["page"], 3)
 
+    def test_structured_and_alternate_key_json_keeps_all_parts(self):
+        alt = [{"para": "First paragraph.", "category": "paragraph"},
+               {"line": "Second line of text.", "category": "paragraph"},
+               {"caption": "Figure 1: Sample spectrum.", "category": "caption"}]
+        alt_segs = self.kinds(extract.logical_from_json_value(alt))
+        self.assertEqual(len(alt_segs), 3)
+        self.assertEqual(alt_segs[2]["kind"], "caption")
+        paper = {
+            "title": "Spin Coupling Study",
+            "authors": ["A. One", "B. Two"],
+            "abstract": "We study open-shell molecules with high accuracy.",
+            "sections": [
+                {"heading": "1. Introduction", "paragraphs": ["First intro paragraph.", "Second intro paragraph."]},
+                {"heading": "2. Methods", "items": ["Step A uses DFT.", "Step B uses ROKS."]},
+            ],
+            "equations": ["E = mc^2"],
+            "tables": ["Col1 | Col2\n1 | 2"],
+            "figures": ["Fig. 1. Energy curves."],
+            "references": ["[1] Author, J. Chem. Phys. 100, 1 (2020)."],
+        }
+        segs = self.kinds(extract.logical_from_json_value(paper))
+        texts = [s["text"] for s in segs]
+        for expected in ("Spin Coupling Study", "We study open-shell molecules with high accuracy.",
+                         "1. Introduction", "First intro paragraph.", "Step B uses ROKS.",
+                         "E = mc^2", "Fig. 1. Energy curves."):
+            self.assertIn(expected, texts)
+        self.assertTrue(any(s["kind"] == "front_matter" and "A. One" in s["text"] for s in segs))
+        self.assertTrue(any(s["kind"] == "reference" for s in segs))
+
+    def test_plain_text_without_blank_lines_splits_paragraphs(self):
+        text = ("Thermal Transport in Layered Oxides\n"
+                "Abstract\n"
+                "We measure thermal conductivity across 12 samples at 300 K.\n"
+                "1. Introduction\n"
+                "Layered oxides show strong anisotropy in phonon scattering.\n"
+                "Figure 1: Measured thermal conductivity versus temperature.\n"
+                "References\n"
+                "[1] A. Author, Phys. Rev. B 99, 100 (2019).\n")
+        segs = self.kinds(extract.logical_from_text(text, markdown=False))
+        self.assertGreaterEqual(len(segs), 6)
+        self.assertTrue(any(s["kind"] == "heading" and "Introduction" in s["text"] for s in segs))
+        self.assertTrue(any(s["kind"] == "caption" and "Figure 1" in s["text"] for s in segs))
+        self.assertTrue(any(s["kind"] == "reference" for s in segs))
+
+    def test_latex_extracts_author_and_cleans_bibitem_key(self):
+        tex = ("\\title{Sample Paper}\n"
+               "\\author{Jane Doe \\and John Roe}\n"
+               "\\begin{document}\n"
+               "\\begin{abstract}Short abstract.\\end{abstract}\n"
+               "\\section{Intro}Body paragraph.\n"
+               "\\begin{thebibliography}{9}\n"
+               "\\bibitem{doe2024} J. Doe, Science 1, 2 (2024).\n"
+               "\\end{thebibliography}\n"
+               "\\end{document}\n")
+        segs = self.kinds(extract.logical_from_tex(tex))
+        self.assertTrue(any(s["kind"] == "front_matter" and "Jane Doe" in s["text"] for s in segs))
+        refs = [s["text"] for s in segs if s["kind"] == "reference"]
+        self.assertEqual(len(refs), 1)
+        self.assertNotIn("doe2024", refs[0])
+        self.assertIn("J. Doe", refs[0])
+
+    def test_english_sentence_splitter_handles_enumerated_and_bracket_starts(self):
+        from lt_text import split_sentences
+        text = "We study three aspects. (i) First is accuracy. (a) Second is speed. [user] provides the prompt."
+        sents = split_sentences(text, "en")
+        self.assertEqual(len(sents), 4, sents)
+        self.assertTrue(sents[1].startswith("(i)"))
+        self.assertTrue(sents[2].startswith("(a)"))
+        self.assertTrue(sents[3].startswith("[user]"))
+
     def test_text_already_in_the_target_language_is_not_translated(self):
         blocks = extract.logical_from_text("# 标题\n\n这一段已经是中文，不需要再翻译成中文了，应当原样保留。\n\n"
                                            "This paragraph is English and must be translated.\n", True)
@@ -319,6 +522,27 @@ class LogicalSources(unittest.TestCase):
         self.assertFalse(segments[1]["translate"])
         self.assertIn("already_target", segments[1]["flags"])
         self.assertTrue(segments[2]["translate"])
+
+    def test_a_garbled_paragraph_is_kept_as_source(self):
+        text = ("# Cells\n\nThe measured voltage stayed near 3.7 V under the stated load.\n\n"
+                "The trace reads (cid:12)(cid:13)(cid:14)(cid:15)(cid:16) and cannot be recovered.\n")
+        segments = self.kinds(extract.logical_from_text(text, True))
+        garbled = next(s for s in segments if "(cid:" in s["text"])
+        self.assertIn("garbled", garbled["flags"])
+        self.assertFalse(garbled["translate"])
+        self.assertIn("无法识别", garbled["why_not"])
+        clean = next(s for s in segments if s["text"].startswith("The measured"))
+        self.assertTrue(clean["translate"])
+        self.assertNotIn("garbled", clean["flags"])
+
+    def test_acronym_dense_prose_is_not_skipped_as_garbled(self):
+        text = ("# Systems\n\n"
+                "Modern RAG, LLM, NLP, GPU, CPU, TPU, API, HTTP, JSON, XML, SQL, TCP, UDP, SSL, TLS, DNS, "
+                "and RPC stacks run across HPC clusters without losing fidelity.\n")
+        segments = self.kinds(extract.logical_from_text(text, True))
+        para = next(s for s in segments if "HPC clusters" in s["text"])
+        self.assertTrue(para["translate"])
+        self.assertNotIn("garbled", para["flags"])
 
 
 class Terms(unittest.TestCase):
@@ -366,6 +590,41 @@ class Terms(unittest.TestCase):
         write(os.path.join(folder, "seed_glossary.tsv"), "source\ttarget\tdomain\nband gap\t带隙\tphysics\n")
         self.assertEqual([(e["source"], e["target"]) for e in terms.load_seed(folder)], [("band gap", "带隙")])
         self.assertEqual(terms.load_seed(scratch("intake-seed-none")), [])
+
+    def test_acronym_preservation_and_candidate_denoising(self):
+        text = ("# Defense via Relevance\n\n"
+                "We evaluate RAG and RAG and RAG and RAG across long contexts and long context benchmarks. "
+                "Maximizing relevance and maximizing relevance beats detecting attacks and detecting attacks "
+                "for long contexts with RAG.\n")
+        segs, _, _ = segment.build_segments({"layout": False, "blocks": extract.logical_from_text(text, True)}, "zh")
+        cands = terms.mine_candidates(segs, (), (), 20, target_lang="zh")
+        by_term = {c["term"].lower(): c for c in cands}
+        self.assertIn("rag", by_term)
+        self.assertEqual(by_term["rag"]["suggest"], "RAG")
+        self.assertEqual(by_term["rag"]["origin"], "acronym_keep")
+        self.assertNotIn("maximizing relevance", by_term)
+        self.assertNotIn("detecting attacks", by_term)
+        # Singular/plural variants are merged rather than offered as two separate entries.
+        lc_terms = [c["term"].lower() for c in cands if "long context" in c["term"].lower()]
+        self.assertEqual(len(lc_terms), 1, lc_terms)
+
+    def test_zh_to_en_headings_and_term_mining(self):
+        zh = ("# 基于氧化石墨烯的分离膜研究\n\n"
+              "一、引言\n\n"
+              "氧化石墨烯（graphene oxide）膜具有高截留率，我们在消融实验中验证了带隙变化。\n\n"
+              "（一）实验设计\n\n"
+              "第2节 方法说明。\n")
+        segs, _, _ = segment.build_segments({"layout": False, "blocks": extract.logical_from_text(zh, True)}, "en")
+        headings = [s["text"] for s in segs if s["kind"] == "heading"]
+        self.assertTrue(any("一、引言" in h for h in headings), headings)
+        self.assertTrue(any("（一）实验设计" in h for h in headings), headings)
+        seed = [{"source": "ablation study", "target": "消融实验", "origin": "seed", "avoid": [], "note": ""}]
+        cands = terms.mine_candidates(segs, (), seed, 20, target_lang="en")
+        by_term = {c["term"]: c for c in cands}
+        self.assertIn("氧化石墨烯", by_term)
+        self.assertEqual(by_term["氧化石墨烯"]["suggest"], "graphene oxide")
+        self.assertIn("消融实验", by_term)
+        self.assertEqual(by_term["消融实验"]["suggest"], "ablation study")
 
 
 class CaseDiscovery(unittest.TestCase):
@@ -500,6 +759,17 @@ class PrepareCommand(unittest.TestCase):
         self.assertEqual(result["case_id"], "empty-1")
         self.assertEqual(result["status"]["state"], "cannot_judge")
         self.assertIn("--source", text)
+
+    def test_zh_candidate_mining_strips_leading_function_words(self):
+        segs = [{"id": "P001", "kind": "paragraph", "translate": True,
+                 "text": "大语言模型（LLM）在检索增强生成（RAG）中采用对比学习（CL）与在线学习（OL），并满足中心极限定理（CLT）。"}]
+        cands = terms.mine_candidates(segs, known=(), seed=(), target_lang="en")
+        names = {c["term"]: c["suggest"] for c in cands}
+        self.assertIn("检索增强生成", names)
+        self.assertNotIn("在检索增强生成", names)
+        self.assertIn("对比学习", names)
+        self.assertIn("在线学习", names)
+        self.assertIn("中心极限定理", names)
 
 
 if __name__ == "__main__":

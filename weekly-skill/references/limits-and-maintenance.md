@@ -45,17 +45,10 @@ weekly-skill/
 ├── README.md                    使用与方法说明
 ├── scripts/
 │   ├── lt.py                    命令行入口
-│   └── ltlib/                   各步骤的实现
-│       ├── textutil.py          文本清理、语言判断、切句、断行接续
-│       ├── extract.py           PDF、DOCX、HTML、LaTeX、Markdown、文本、JSON、OCR
-│       ├── segment.py           段落重建、分类、编号
-│       ├── invariants.py        数字、单位、引用、编号、公式等保留项
-│       ├── terms.py             候选术语、术语表解析、锁定、执行与回填
-│       ├── align.py             句级对齐
-│       ├── verify.py            核验与指标
-│       ├── case.py              case.json、task.md、输出契约、材料发现
-│       ├── assemble.py          result.json 与供人阅读的报告
-│       └── state.py             目录、状态、译文文件
+│   ├── lt_text.py               文本清理、语言判断、切句、断行接续、句级对齐
+│   ├── lt_intake.py             PDF/DOCX/HTML/LaTeX/Markdown/文本/JSON/OCR 抽取与段落重建
+│   ├── lt_check.py              候选术语、术语锁定回填、保留项与核验指标
+│   └── lt_output.py             案例与输出契约发现、result.json 与报告组装、运行状态
 ├── references/                  规则与约定（按需阅读）
 ├── resources/seed_glossary.txt  可复用的通用科研术语表（制表符分隔的文本）
 ├── examples/                    最小调用示例与演示案例
@@ -67,17 +60,17 @@ weekly-skill/
 | 想做的事 | 改哪里 |
 | --- | --- |
 | 增加学科术语 | `resources/seed_glossary.txt` 追加行：原文、译名、领域，制表符分隔 |
-| 增加单位及其中文名 | `scripts/ltlib/invariants.py` 的 `UNITS` |
-| 增加逻辑提示词 | `invariants.py` 的 `NEGATION_CUES`：原文正则、译文对应词、类别 |
-| 增加图表编号的类别或中文说法 | `invariants.py` 的 `REF_CLASSES` |
-| 调整长度比阈值 | `scripts/ltlib/verify.py` 的 `_length` |
-| 认识新的小标题或参考文献标题 | `scripts/ltlib/segment.py` 的 `HEADING_NAME_RE`、`REFERENCES_RE` |
-| 认识新的契约字段名 | `scripts/ltlib/assemble.py` 的 `FIELD_RULES` |
-| 调整每批字数 | `prepare --batch-chars N`，或 `lt.py` 的 `DEFAULT_BATCH_CHARS` |
-| 调整 `result.json` 的写法 | `assemble.py` 的 `result_text`（换行与缩进）、`build_pairs`（每个段落对带哪些键） |
-| 把报告写到别处 | `lt.py` 的 `REPORTS_FOLDER`、`REPORT_FILES` |
-| 调整时间提示 | `scripts/ltlib/state.py` 的 `SOFT_STOP_SECONDS`、`HARD_STOP_SECONDS` |
-| 支持新的材料格式 | 在 `extract.py` 增加一个返回段落块列表的函数，并在 `extract_document` 中登记 |
+| 增加单位及其中文名 | `scripts/lt_check.py` 的 `UNITS` |
+| 增加逻辑提示词 | `scripts/lt_check.py` 的 `NEGATION_CUES`、`ZH_NEGATION_CUES`：原文正则、译文对应词、类别 |
+| 增加图表编号的类别或中文说法 | `scripts/lt_check.py` 的 `REF_CLASSES` |
+| 调整长度比阈值 | `scripts/lt_check.py` 的 `_length` |
+| 认识新的小标题或参考文献标题 | `scripts/lt_intake.py` 的 `HEADING_NAME_RE`、`REFERENCES_RE` |
+| 认识新的契约字段名 | `scripts/lt_output.py` 的 `FIELD_RULES` |
+| 调整每批字数 | `prepare --batch-chars N`，或 `scripts/lt.py` 的 `DEFAULT_BATCH_CHARS` |
+| 调整 `result.json` 的写法 | `scripts/lt_output.py` 的 `result_text`（换行与缩进）、`build_pairs`（每个段落对带哪些键） |
+| 把报告写到别处 | `scripts/lt.py` 的 `REPORTS_FOLDER`、`REPORT_FILES` |
+| 调整时间与请求预算提示 | `scripts/lt_output.py` 的 `SOFT_STOP_SECONDS`、`HARD_STOP_SECONDS`、`SOFT_STOP_REQUESTS`、`HARD_STOP_REQUESTS` |
+| 支持新的材料格式 | 在 `scripts/lt_intake.py` 增加一个返回段落块列表的函数，并在 `extract_document` 中登记 |
 
 ## 测试
 
@@ -95,6 +88,7 @@ python -B -m unittest discover -s tests -t .
 | --- | --- |
 | 1.0.0 | 首个版本：分段编号、术语锁定与回填、分批翻译、保留项核验、句级对齐、契约驱动的结果组装 |
 | 1.1.0 | 输出变小：输出目录只写 `result.json`，四份报告改写到工作目录的 `reports/`；`result.json` 不缩进，句级对齐只记句号，定位不再摘抄原文，主结果不再把全文译文和段落对各写一遍。读取 1.0.0 结果的程序需要改两处：`sentences` 由句子列表变为句数和 `map`，`basis.terms` 由对象变为 `原文 → 译名` 的字符串、`basis.protected_tokens` 变为 `basis.protected` |
+| 1.2.0 | 扁平化为 5 个平级脚本（去除 `ltlib/` 嵌套包）；加固无 PyMuPDF 时的 `pdftotext` 双栏与断词/公式防护；新增 64 次请求预算估算与提前收口提示；精准首现括注与重复括注自动剥离、通用大写缩写默认原样保留、中译英双向核验对等、`prepare` 章节目录与 `finalize` 顶层键回显 |
 
 ## 许可
 

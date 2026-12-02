@@ -9,8 +9,8 @@ import unittest
 from tests import helpers
 from tests.helpers import make_case, read_json, run_lt, translate_sample, translation_file, write
 
-from ltlib import assemble  # noqa: E402
-from ltlib import case as caselib  # noqa: E402
+import lt_output as assemble  # noqa: E402
+import lt_output as caselib  # noqa: E402
 
 HONESTY_FIELDS = ("status", "sources", "uncertainty", "change_records")
 
@@ -244,6 +244,38 @@ class ContractMapping(unittest.TestCase):
         self.assertEqual(values["译文"], "甲。")
         self.assertEqual(values["术语表"][0]["source"], "band gap")
         self.assertEqual(values["结果"][0]["id"], "P001")
+
+    def test_generic_result_not_hijacked_by_secondary_hints(self):
+        for hint in ("译文与术语表、双语对照",
+                     "the translation result with glossary and bilingual alignment",
+                     "译文正文（需经术语与数字核验）",
+                     "翻译结果，不确定之处须标注"):
+            values, report = self.fill({"result": hint, "status": "string"})
+            self.assertEqual(report["result"]["provider"], "main_result", hint)
+            self.assertIn("bilingual_paragraphs", values["result"], hint)
+            self.assertEqual(values["result"]["bilingual_paragraphs"][0]["translation"], "甲。", hint)
+
+    def test_nested_status_state_wrappers_and_nested_case_id(self):
+        values, _ = self.fill({"status": {"state": "success|partial|cannot_judge|refused", "reason": "string"}},
+                              state="partial")
+        self.assertEqual(values["status"]["state"], "partial")
+        self.assertEqual(values["status"]["reason"], "r")
+        # Wrapper contracts C13/C14/C16/C17
+        for wrapped in (
+            {"file": "/app/output/result.json", "schema": {"type": "object", "properties": {
+                "translation": {"type": "string"}, "glossary": {"type": "array"}}}},
+            {"result.json": {"translation": "string", "glossary": "array"}},
+            {"example": {"translation": "...", "glossary": []}},
+            {"required": ["translation", "glossary"], "optional": ["notes"]},
+        ):
+            names = [f["name"] for f in caselib.parse_contract(wrapped)]
+            self.assertIn("translation", names, wrapped)
+            self.assertIn("glossary", names, wrapped)
+        opt = {f["name"]: f["required"] for f in caselib.parse_contract(
+            {"required": ["translation"], "optional": ["notes"]})}
+        self.assertEqual(opt, {"translation": True, "notes": False})
+        # Nested case.id (C19)
+        self.assertEqual(caselib.case_id({"case_id": None, "case": {"id": "T03-0007"}}, None)[0], "T03-0007")
 
     def test_value_takes_the_type_the_contract_asks_for(self):
         values, _ = self.fill({"translation": "array", "status": "string", "glossary": "object",
@@ -743,15 +775,62 @@ class ScopeAndRecovery(unittest.TestCase):
         segments = read_json(os.path.join(work_dir, "segments.json"))["segments"]
         self.assertTrue(all(s["translate"] for s in segments if s["kind"] == "reference"))
 
+    def test_scope_numeric_section_does_not_match_lettered_appendix(self):
+        md = ("# Title\n\n## Abstract\n\nAbstract body text.\n\n"
+              "## 1. Introduction\n\nIntro paragraph.\n\n"
+              "## 2. Method\n\nMethod paragraph.\n\n"
+              "## References\n\n[1] A. Author, J. Test 1, 2 (2020).\n\n"
+              "## A. Appendix\n\nAppendix intro.\n\n"
+              "### A.1 Prompts\n\nPrompt text.\n")
+        input_dir, work_dir, output_dir = make_case("assemble-scope-appendix", markdown=md)
+        self.assertEqual(run_lt(["prepare"], input_dir, work_dir, output_dir)[0], 0)
+        code, text = run_lt(["scope", "--sections", "Abstract;1"], input_dir, work_dir, output_dir)
+        self.assertEqual(code, 0, text)
+        ids = read_json(os.path.join(work_dir, "state.json"))["scope"]["ids"]
+        segs = {s["id"]: s for s in read_json(os.path.join(work_dir, "segments.json"))["segments"]}
+        texts = [segs[sid]["text"] for sid in ids]
+        self.assertIn("Intro paragraph.", texts)
+        self.assertNotIn("Prompt text.", texts)
+        self.assertNotIn("A.1 Prompts", texts)
+        code2, text2 = run_lt(["scope", "--sections", "A"], input_dir, work_dir, output_dir)
+        self.assertEqual(code2, 0, text2)
+        ids2 = read_json(os.path.join(work_dir, "state.json"))["scope"]["ids"]
+        texts2 = [segs[sid]["text"] for sid in ids2]
+        self.assertIn("Appendix intro.", texts2)
+        self.assertIn("Prompt text.", texts2)
+        code3, text3 = run_lt(["scope", "--sections", "A.1"], input_dir, work_dir, output_dir)
+        self.assertEqual(code3, 0, text3)
+        ids3 = read_json(os.path.join(work_dir, "state.json"))["scope"]["ids"]
+        texts3 = [segs[sid]["text"] for sid in ids3]
+        self.assertEqual(texts3, ["A.1 Prompts", "Prompt text."])
+
     def test_finalize_without_any_translation_is_an_honest_partial(self):
         input_dir, work_dir, output_dir = make_case("assemble-nothing")
         run_lt(["prepare"], input_dir, work_dir, output_dir)
+        # Early partial result.json after prepare already carries the loaded case glossary.
+        early = read_json(os.path.join(output_dir, "result.json"))
+        self.assertTrue(any(g["source"] == "graphene oxide" for g in early["glossary"]))
         code, text = run_lt(["finalize"], input_dir, work_dir, output_dir)
         self.assertEqual(code, 0, text)
         result = read_json(os.path.join(output_dir, "result.json"))
         self.assertEqual(result["status"], "partial")
         self.assertEqual(result["verification"]["metrics"]["coverage_rate"], 0.0)
         self.assertIn("lt.py", result["status_detail"]["handover"])
+        # Verification report shows (glossary) instead of (?) for the glossary source.
+        with open(os.path.join(work_dir, "reports", "verification_report.md"), encoding="utf-8") as handle:
+            vrep = handle.read()
+        self.assertNotIn("(?)", vrep)
+
+    def test_finalize_refuse_clears_coverage_errors_and_handover(self):
+        input_dir, work_dir, output_dir = make_case("assemble-refuse")
+        run_lt(["prepare"], input_dir, work_dir, output_dir)
+        code, text = run_lt(["finalize", "--refuse", "超出授权范围"], input_dir, work_dir, output_dir)
+        self.assertEqual(code, 0, text)
+        result = read_json(os.path.join(output_dir, "result.json"))
+        self.assertEqual(result["status"], "refused")
+        self.assertEqual(result["status_detail"]["handover"], "")
+        self.assertEqual(result["verification"]["errors"], [])
+        self.assertFalse(any(u.get("type") == "unresolved_check" for u in result["uncertainty"]))
 
     def test_commands_before_prepare_say_what_to_do(self):
         base = helpers.scratch("assemble-noprep")
@@ -767,6 +846,88 @@ class ScopeAndRecovery(unittest.TestCase):
         self.assertEqual(code, 0, text)
         self.assertIn("extra_fields.json", text)
         self.assertIn("answer_summary", read_json(os.path.join(output_dir, "result.json")))
+
+
+class UnrecognisedContract(unittest.TestCase):
+    def test_the_field_list_is_found_under_contract_or_schema(self):
+        fields = [{"name": "translation"}]
+        self.assertEqual(caselib.find_contract({"case_id": "x", "contract": fields})[0], fields)
+        self.assertEqual(caselib.find_contract({"schema": {"properties": {"translation": {"type": "string"}}}})[0]
+                         ["properties"]["translation"]["type"], "string")
+        self.assertIsNone(caselib.find_contract({"case_id": "x", "notes": "no fields"})[0])
+
+    def test_without_a_field_list_the_result_still_carries_the_translation(self):
+        segment = {"id": "P001", "kind": "paragraph", "text": "The gap is 0.13 eV.", "page": 1,
+                   "translate": True, "sentences": ["The gap is 0.13 eV."]}
+        context = {
+            "segments": [segment], "translations": {"P001": "能隙为 0.13 eV。"}, "notes": {},
+            "scope": None, "target_lang": "zh", "source_lang": "en", "glossary": [],
+            "report": {"results": [{"id": "P001", "state": "ok", "translation": "能隙为 0.13 eV。",
+                                    "issues": [], "terms": [],
+                                    "protected": {"by_kind": {}, "kept": 1, "total": 1}}],
+                       "metrics": {"segments_translated": 1, "segments_in_scope": 1, "coverage_rate": 1.0},
+                       "unknown_ids": []},
+            "sources": [{"file": "paper.md"}], "case_id": "no-contract", "contract_fields": [],
+            "change_records": [],
+        }
+        result, _, _ = assemble.build_result(context)
+        self.assertIn("能隙为 0.13 eV。", result["translation"])
+        self.assertEqual(result["paragraph_pairs"][0]["translation"], "能隙为 0.13 eV。")
+        self.assertIn("glossary", result)
+        self.assertIn("verification", result)
+        self.assertEqual(result["source_locations"][0]["id"], "P001")
+        self.assertEqual(result["skill_output"]["paragraphs"], "see paragraph_pairs")
+
+    def test_prepare_says_the_default_names_when_no_field_list_is_recognised(self):
+        input_dir, work_dir, output_dir = make_case("assemble-nocontract")
+        case_path = os.path.join(input_dir, "case.json")
+        case = read_json(case_path)
+        case.pop("output_contract", None)
+        write(case_path, json.dumps(case, ensure_ascii=False))
+        code, text = run_lt(["prepare"], input_dir, work_dir, output_dir)
+        self.assertEqual(code, 0, text)
+        self.assertIn("paragraph_pairs", text)
+        self.assertIn("章节目录", text)
+        result = read_json(os.path.join(output_dir, "result.json"))
+        self.assertIn("translation", result)
+        self.assertIn("paragraph_pairs", result)
+        self.assertIn("source_locations", result)
+        code2, text2 = run_lt(["finalize"], input_dir, work_dir, output_dir)
+        self.assertEqual(code2, 0, text2)
+        self.assertIn("result.json 顶层键", text2)
+        self.assertNotIn("不要再翻译新批次", text2)
+
+    def test_check_inlines_error_snippets_and_finalize_suppresses_stop_alarm(self):
+        input_dir, work_dir, output_dir = make_case("assemble-t31-inline")
+        code, text = run_lt(["prepare"], input_dir, work_dir, output_dir)
+        self.assertEqual(code, 0, text)
+        segs = read_json(os.path.join(work_dir, "segments.json"))["segments"]
+        trs = helpers.translate_sample(segs)
+        # Corrupt one number in one paragraph so check has exactly 1 error paragraph.
+        target_id = next(s["id"] for s in segs if "97.3%" in s["text"])
+        trs[target_id] = trs[target_id].replace("97.3%", "88.8%")
+        write(os.path.join(work_dir, "tr", "batch_01.txt"), translation_file(trs))
+        code_c, text_c = run_lt(["check"], input_dir, work_dir, output_dir)
+        self.assertEqual(code_c, 0, text_c)
+        self.assertIn("[%s 原文]" % target_id, text_c)
+        self.assertIn("[%s 现译]" % target_id, text_c)
+        # Simulate over-hard-budget state and ensure finalize does NOT print stop-alarm.
+        state_path = os.path.join(work_dir, "state.json")
+        state = read_json(state_path)
+        state["calls"] = 30
+        write(state_path, json.dumps(state, ensure_ascii=False))
+        code_f, text_f = run_lt(["finalize"], input_dir, work_dir, output_dir)
+        self.assertEqual(code_f, 0, text_f)
+        self.assertNotIn("⛔", text_f)
+        self.assertNotIn("不要再翻译新批次", text_f)
+        code_n, text_n = run_lt(["next"], input_dir, work_dir, output_dir)
+        # Re-running next on a completed run still exits 0; test batch_block hint on fresh run.
+        self.assertEqual(code_n, 0, text_n)
+        i2, w2, o2 = make_case("assemble-t32-hint")
+        self.assertEqual(run_lt(["prepare"], i2, w2, o2)[0], 0)
+        cn2, tn2 = run_lt(["next"], i2, w2, o2)
+        self.assertEqual(cn2, 0, tn2)
+        self.assertIn("剩余段会自动排入新文件", tn2)
 
 
 if __name__ == "__main__":

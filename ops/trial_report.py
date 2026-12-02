@@ -8,8 +8,8 @@ Every run is measured the same way, whatever wrote its result.json:
      contain at least 60 % of it. A run that gives translations without source texts is aligned by
      order and length instead, and the table says so.
   3. Coverage, kept protected tokens (numbers, citation markers, figure, table and equation labels,
-     formulas, links) and glossary terms are counted with the Skill's own rules, `ltlib.invariants`
-     and `ltlib.terms`, against the glossary of the case. A paragraph that is not covered loses all
+     formulas, links) and glossary terms are counted with the Skill's own rules (`lt_check`)
+     against the glossary of the case. A paragraph that is not covered loses all
      of its tokens and terms.
 
 The numbers say how complete and how literal a result is. They do not judge fluency or meaning.
@@ -43,8 +43,9 @@ RUNS = os.path.join(ROOT, "trials")
 SCRATCH = os.path.join(ROOT, ".tmp", "trial-measure")
 sys.path.insert(0, SCRIPTS)
 
-from ltlib import align as aligner  # noqa: E402
-from ltlib import invariants, terms  # noqa: E402
+import lt_check as invariants  # noqa: E402
+import lt_check as terms  # noqa: E402
+import lt_text as aligner  # noqa: E402
 
 # CNY per million tokens of deepseek-flash, read on api-docs.deepseek.com/zh-cn/quick_start/pricing
 # on 2026-11-30. Peak hours are Monday to Friday 9:00-12:00 and 14:00-18:00 Beijing time.
@@ -284,9 +285,11 @@ def measure(ref, mapping):
             continue
         totals["covered"] += 1
         totals["characters_covered"] += len(segment["text"])
-        findings = invariants.compare(tokens, translation, [entry["source"] for entry, _ in found])
+        findings = invariants.compare(tokens, translation, [entry["source"] for entry, _ in found],
+                                      source_text=segment["text"])
         lost_strict = sum(1 for f in findings if f["kind"] in STRICT_KINDS)
-        lost_other = sum(1 for f in findings if f["kind"] not in STRICT_KINDS and f["kind"] != "unit")
+        lost_other = sum(1 for f in findings if f["kind"] not in STRICT_KINDS
+                         and f["kind"] not in ("unit", "number_added"))
         totals["strict_kept"] += max(0, len(strict) - lost_strict)
         totals["other_kept"] += max(0, len(other) - lost_other)
         totals["term_ok"] += sum(1 for entry, _ in found if terms.target_present(entry["target"], translation))
@@ -303,6 +306,8 @@ def contract_check(ref, result):
 
 
 def cost_of(run):
+    if run.get("provider") not in (None, "deepseek"):
+        return None, None
     usage = run.get("usage") or {}
     try:
         start = datetime.datetime.fromisoformat(run["started_at"]).astimezone(
@@ -344,6 +349,7 @@ def examine(folder, references):
         references[case] = reference(case)
     ref = references[case]
     row = {"run": run["name"], "case": case, "arm": run["arm"], "stop": run.get("stop"),
+           "model": run.get("model") or "deepseek-flash",
            "seconds": run.get("wall_seconds"), "requests": run.get("requests"), "usage": run.get("usage") or {},
            "tool_errors": run.get("tool_errors"), "started_at": run.get("started_at"),
            "skill_loaded": bool((run.get("tool_calls") or {}).get("skill")),
@@ -372,6 +378,8 @@ def examine(folder, references):
     row["status"] = result.get("status") if isinstance(result, dict) else None
     if isinstance(row["status"], (dict, list)):
         row["status"] = json.dumps(row["status"], ensure_ascii=False)[:60]
+    elif isinstance(row["status"], str) and len(row["status"]) > 64:
+        row["status"] = row["status"].replace("\n", " ")[:61] + "..."
     pairs, how = pairs_of(result) if isinstance(result, dict) else ([], "no result.json")
     row["pairs"] = len(pairs)
     row["matched_by"] = how
@@ -407,6 +415,7 @@ def rate(part, whole):
 TEXT = {
     "en": {
         "version": "Skill version (first 8 digits of its SHA-256)", "no_skill": "no Skill installed",
+        "model": "model", "cost_na": "external gateway",
         "written": "output folder: files, bytes; of them result.json", "written_value": "%d, %d; %s",
         "started": "started (UTC)", "ended": "how the run ended", "seconds": "seconds",
         "load": "processor load of the machine at start and end, %", "not_recorded": "not recorded",
@@ -431,6 +440,7 @@ TEXT = {
     },
     "zh": {
         "version": "Skill 版本（SHA-256 前 8 位）", "no_skill": "未装 Skill",
+        "model": "模型", "cost_na": "外部网关",
         "written": "输出目录：文件数，总字节数；其中 result.json", "written_value": "%d，%d；%s",
         "started": "开始时间（UTC）", "ended": "结束方式", "seconds": "用时（秒）",
         "load": "开始与结束时本机处理器负载（%）", "not_recorded": "未记录",
@@ -484,6 +494,7 @@ def lines_for(row, lang):
     if row["skill_version"] and row["skill_number"]:
         version = "%s (%s)" % (row["skill_number"], row["skill_version"])
     return [
+        (t["model"], row["model"]),
         (t["version"], version),
         (t["started"], (row["started_at"] or "?")[:19]),
         (t["ended"], phrase(row["stop"] or "?", lang)),
@@ -493,7 +504,7 @@ def lines_for(row, lang):
         (t["finalize"], "%s" % (row["first_finalize"] or t["none"])),
         (t["tokens"], "%s / %s / %s" % (
             usage.get("inputTokens", 0), usage.get("cacheReadTokens", 0), usage.get("outputTokens", 0))),
-        (t["cost"], t["cost_value"] % (row["cost"], t.get(row["tariff"], "?"))),
+        (t["cost"], t["cost_na"] if row["cost"] is None else t["cost_value"] % (row["cost"], t.get(row["tariff"], "?"))),
         (t["tool_errors"], "%s" % row["tool_errors"]),
         (t["result"], t[row["result"]]),
         (t["written"], t["written_value"] % (

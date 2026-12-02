@@ -25,11 +25,11 @@ Agent 只做两件事：**定术语**和**逐段翻译**。其余可以确定性
 
 | 路径 | 内容 |
 | --- | --- |
-| `weekly-skill/` | 提交给平台的 Skill 本体：`SKILL.md`、`README.md`、`scripts/`、`references/`、`resources/`、`examples/`、`eval/` |
-| `tests/` | 单元测试和端到端测试（`unittest`） |
+| `weekly-skill/` | 提交给平台的 Skill 本体：`SKILL.md`、`README.md`、5 个扁平脚本（`scripts/lt.py`, `lt_text.py`, `lt_intake.py`, `lt_check.py`, `lt_output.py`）、`references/`、`resources/`、`examples/`、`eval/` |
+| `tests/` | 单元测试和端到端测试（`unittest`，270 项用例） |
 | `samples/` | 测试用的两篇开放获取论文及出处 |
 | `ops/check_submission.py` | 按平台的提交规则检查 Skill 目录 |
-| `ops/run_trial.py`、`ops/trial_report.py`、`ops/trial_cases/` | 本地对比试验的工具和案例 |
+| `ops/run_trial.py`、`ops/trial_report.py`、`ops/trial_cases/` | 本地跨模型对比试验的工具和案例 |
 
 ## 快速开始
 
@@ -67,16 +67,14 @@ python -B ops/check_submission.py
 
 构造 PDF 测试夹具需要 PyMuPDF；机器上没有它、也没有 `pdftotext` 时，相关测试会被跳过。
 
-## 本地对比试验
+## 本地跨模型对比试验
 
-[`weekly-skill/eval/EVALUATION.md`](weekly-skill/eval/EVALUATION.md) 记录了一组对比试验：
-同一个 Agent（DeepSeek Harness）装与不装本 Skill，各自完成两篇论文的翻译任务，预算为 900 秒和 64 次模型请求。
+[`weekly-skill/eval/EVALUATION.md`](weekly-skill/eval/EVALUATION.md) 记录了 7 个模型（覆盖高/中/低三档及多家对照模型：`deepseek-v4.1-flash`、`hy4-flash`、`qwen3.8-27b`、`z-ai/glm-5.3-flash`、`gpt-6-luna`、`inclusionai/ling-3.1-flash` 与 `deepseek-flash`）、共 26 轮的本地对比试验，所有运行均在 DeepSeek Harness 下采用统一预算（900 秒、64 次模型请求、单轮 16,384 输出 token）。
 
-在 160 段的全文案例上，装 Skill 的三次运行都在预算内完成，160 段全部有译文；
-不装 Skill 的一次在第 64 次请求时被终止，输出目录里没有 `result.json`。
-在 21 段的章节案例上，两种条件都交出了结果，不装 Skill 的那次用了 61 次请求并且缺 `case_id`。
+- 在 21 段的章节案例（`mine-sections`）上，所有单轮输出不超过 16,384 token 的模型加载 `v1.2.0` 后均达到 **100% 段落覆盖、100% 严格数字与引用保护、96.8% 缩略词保留、100% 术语一致、0 工具报错**；未装 Skill 的基线在各档模型均出现超时、耗尽 64 请求或漏段/缺 `case_id`。
+- 在 18 页全文案例（`roks-full`，158 段，54 个行间公式）上，未装 Skill 的基线在 64 次请求耗尽时无 `result.json`；加载 `v1.2.0` 后，高档模型 43 请求内 100% 完成全部 158 段且严格项与术语均 100%，中/低档模型亦在预算内交付合法 `partial` 结果且已译段内部精度 100%。
 
-这是作者在自己机器上做的试验，每种条件只有 1 到 3 次运行，不是平台的评测结果。度量方法和局限写在该文件里。
+这是作者在自己机器上做的试验，不是平台的评测分数。度量方法和局限写在该文件里。
 
 ## 许可
 

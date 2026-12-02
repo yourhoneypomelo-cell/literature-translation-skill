@@ -43,8 +43,8 @@ assemble = caselib = st = lt_output
 
 SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RESOURCE_DIR = os.path.join(SKILL_DIR, "resources")
-DEFAULT_BATCH_CHARS = 6000
-MAX_BATCH_SEGMENTS = 15
+DEFAULT_BATCH_CHARS = 9500
+MAX_BATCH_SEGMENTS = 22
 WARN_LIST_LIMIT = 12               # paragraphs with warnings that `check` shows to the translator
 TITLE_WORDS = ("title", "\u6807\u9898", "\u9898\u76ee", "\u9898\u540d")   # scope --sections "Title;Abstract"
 REPORTS_FOLDER = "reports"         # under the work folder: what a person reads beside result.json
@@ -1356,8 +1356,10 @@ def cmd_finalize(args):
         report, result, canon, contract, extra_problem = refresh(state, data, final=True)
         st.save_state(state)
     except (Exception, SystemExit) as exc:  # noqa: BLE001
-        if not salvage:
+        if isinstance(exc, SystemExit) and exc.code == 0:
             raise
+        if not salvage:
+            out('[lt] finalize 检测到异常，自动启用紧急兜底保底落盘：%s' % exc)
         input_dir, work_dir, output_dir, _ = st.resolve_dirs(args, for_prepare=False)
         return _salvage_write(work_dir, output_dir, input_dir, "%s: %s" % (type(exc).__name__, exc))
     status = canon["status"]

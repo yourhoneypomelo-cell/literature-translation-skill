@@ -1856,13 +1856,13 @@ DEFAULT_WORK = "/app/work"
 DEFAULT_OUTPUT = "/app/output"
 RUN_BUDGET_SECONDS = 900
 START_OFFSET_SECONDS = 40          # the run began before the first script call
-SOFT_STOP_SECONDS = 560            # stop taking new batches
-HARD_STOP_SECONDS = 700            # finalize at once
+SOFT_STOP_SECONDS = 520            # stop taking new batches
+HARD_STOP_SECONDS = 660            # finalize at once
 REQUEST_BUDGET = 64                # model requests allowed per run
 START_OFFSET_REQUESTS = 6          # setup requests before the batch loop, calibrated on trial runs
 REQUESTS_PER_CALL = 2              # write + script call typically takes 2 model requests
-SOFT_STOP_REQUESTS = 48            # finish the current batch, then check / finalize
-HARD_STOP_REQUESTS = 56            # stop new batches and finalize at once
+SOFT_STOP_REQUESTS = 44            # finish the current batch, then check / finalize
+HARD_STOP_REQUESTS = 52            # stop new batches and finalize at once
 
 _HEADER_RE = re.compile(
     r"^\s*(?:@@+|#{1,6}|\[|\u3010|<)?\s*(?P<id>P\d{3,5})\s*(?:\]|\u3011|>)?\s*(?P<rest>.*)$")

@@ -3159,8 +3159,7 @@ def build_segments(ir, target_lang=None):
             prose_words = len(re.findall(r"[A-Za-z]{2,}", text)) + len(re.findall(r"[\u4e00-\u9fff]{2,}", text))
             tlines = [ln for ln in text.splitlines() if ln.strip()]
             compact_text_table = (
-                len(text) <= 500 and len(compact) >= 8 and len(tlines) >= 5 and
-                digits < 0.40 * len(compact) and prose_words >= 4
+                len(text) <= 2500 and len(compact) >= 8 and prose_words >= 2
             )
             conceptual_table = (
                 len(text) <= 1200 and len(compact) >= 8 and digits < 0.22 * len(compact) and prose_words >= 4

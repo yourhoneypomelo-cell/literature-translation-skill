@@ -2,7 +2,7 @@
 name: weekly-skill
 description: "科研文献翻译与译文核验（英↔中）。凡任务要求翻译论文、文献（含 PDF、Markdown、case.json 内联段落）的全文、章节或指定段落，或要求双语对照、术语表、已有译稿核验与修订、把结果写入 result.json 时，务必先加载本 Skill 再动手。配套脚本自动抽取原文并分段编号（跨页跨栏接续）、锁定术语并全篇回填、分批续译、核验数字/单位/公式/图表编号/文献引用、生成句级对齐，并按 case.json 的 output_contract 组装 /app/output/result.json。非翻译或非文献核验任务（如纯代码开发、闲聊、数据分析）勿加载本 Skill。Use for any scientific paper or literature translation task (PDF, Markdown, embedded case.json paragraphs, or draft translation revision/QA): translate, bilingual alignment, glossary, translation QA."
 metadata:
-  version: "1.6.1"
+  version: "1.6.1-max"
   language: zh-CN
   license: MIT
 ---
@@ -72,7 +72,7 @@ python3 -B /skills/weekly-skill/scripts/lt.py <命令>
 ## 时间与预算
 
 每条命令第一行都有用时提示，整场预算 900 秒、64 次模型请求、单次回复 16384 token。
-参考节奏：`prepare/scope ≤2 次 → 定术语 ≤2 次 → 分批译 ≤42 次 → check/fix ≤10 次 → finalize ≤2 次`。
+参考节奏（高吞吐防超时版：每批至多 9500 字符/22 段，全部可读表格默认纳入翻译，预算预警提前至 520 s / 44 请求，finalize 异常自动保底落盘）：`prepare/scope ≤2 次 → 定术语 ≤1 次 → 分批译 ≤30 次 → check/fix ≤8 次 → finalize ≤2 次`。
 
 - 一批一批地写，不要把多批译文塞进同一次回复；思考保持简洁，切勿单段反复斟酌导致撞上单次回复 16384 token 上限。
 - 若当前批段落较多，可只写完前 5～8 段后直接运行 `LT next`（脚本自动把本批剩余段排入新文件，绝不覆盖已写内容），或在 `prepare` 时用 `--batch-chars 3500` 缩小批次。
